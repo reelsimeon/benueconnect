@@ -104,10 +104,16 @@ export function validateAge(raw: string | number): { valid: boolean; value: numb
 
 export function isValidImageUrl(url?: string): boolean {
   if (!url) return false;
-  if (url.startsWith('/src/assets/')) return true;
+  if (
+    url.startsWith('/api/uploads/') ||
+    url.startsWith('/assets/aistudio/') ||
+    url.startsWith('/src/assets/')
+  ) {
+    return true;
+  }
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }

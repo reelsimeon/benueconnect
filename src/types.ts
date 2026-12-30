@@ -1,5 +1,7 @@
 export type NavTab = 'explore' | 'discover' | 'chats' | 'sparks' | 'profile' | 'admin';
 
+export type MessageStatus = 'sent' | 'delivered' | 'read';
+
 export interface MemberProfile {
   uid: string;
   username: string;
@@ -7,6 +9,7 @@ export interface MemberProfile {
   displayName: string;
   age: number;
   bio: string;
+  vibe?: string;
   avatarUrl: string;
   city: string;
   interests: string[];
@@ -42,6 +45,10 @@ export interface ConversationSummary {
   peerUid: string;
   lastMessageAt: number;
   lastText: string;
+  lastImageUrl?: string;
+  lastSenderUid: string;
+  lastStatus: MessageStatus;
+  unreadCount: number;
   expiresAt: number;
 }
 
@@ -50,8 +57,31 @@ export interface ChatMessageItem {
   senderUid: string;
   recipientUid: string;
   text: string;
+  imageUrl?: string;
+  status: MessageStatus;
+  deliveredAt?: number;
+  readAt?: number;
   createdAt: number;
   expiresAt: number;
+}
+
+export interface PresenceEvent {
+  uid: string;
+  isOnline: boolean;
+  lastSeenAt: number;
+}
+
+export interface TypingEvent {
+  fromUid: string;
+  toUid: string;
+  typing: boolean;
+}
+
+export interface MessageReceiptEvent {
+  peerUid: string;
+  messageIds: string[];
+  status: 'delivered' | 'read';
+  at: number;
 }
 
 export interface AlertItem {

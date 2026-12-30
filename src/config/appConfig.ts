@@ -1,9 +1,9 @@
 export const APP_CONFIG = {
   name: 'Benue Connect',
   shortName: 'BenueConnect',
-  tagline: 'Discover verified adults near you right now.',
+  tagline: 'Connect with real young adults across Benue right now.',
   adminUsername: 'simeonfitness',
-  adminEmail: 'aondoaversimeon2@gmail.com',
+  adminTelegramUrl: 'https://t.me/simeonfitness',
   minAge: 18,
   maxAge: 120,
   messageRetentionDays: 30,
@@ -11,10 +11,30 @@ export const APP_CONFIG = {
   defaultMapZoom: 12,
   attributionId: 'gmp_mcp_codeassist_v1_aistudio',
   assets: {
+    logo: '/assets/aistudio/IMG_4092_c3caa479.png',
     heroBg: '/src/assets/images/benue_hero_bg_1798588453694.jpg',
-    appIcon: '/src/assets/images/app_icon_benue_1798588454274.jpg',
-    adminAvatar: '/src/assets/images/avatar_simeon_1798588454731.jpg',
+    appIcon: '/assets/aistudio/IMG_4092_c3caa479.png',
   },
+  townsCatalog: [
+    'Makurdi',
+    'Gboko',
+    'Otukpo',
+    'Katsina-Ala',
+    'High Level',
+    'Wadata',
+    'Vandeikya',
+    'Wurukum',
+  ],
+  vibesCatalog: [
+    'Just Chilling',
+    'Coffee & Talks',
+    'Gym Partner',
+    'Night Out',
+    'Music & Vibes',
+    'Foodie Run',
+    'Study Buddy',
+    'Weekend Hangout',
+  ],
   interestsCatalog: [
     'Fitness',
     'Music',
@@ -40,5 +60,5 @@ export function getInviteShareText(username?: string): string {
   const url = getInviteUrl(username);
   return username
     ? `Join me on ${APP_CONFIG.name} (@${username}): ${url}`
-    : `Join me on ${APP_CONFIG.name} and meet people nearby: ${url}`;
+    : `Join me on ${APP_CONFIG.name} and meet real people across Benue: ${url}`;
 }

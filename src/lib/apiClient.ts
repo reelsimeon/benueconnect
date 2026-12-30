@@ -4,10 +4,13 @@ import type {
   ChatMessageItem,
   ConversationSummary,
   MemberProfile,
+  MessageReceiptEvent,
+  PresenceEvent,
   SparkItem,
+  TypingEvent,
 } from '../types';
 
-// Hold session token strictly in memory (never localStorage)
+// Hold session token strictly in memory (persistent session lives in HttpOnly cookie)
 let sessionToken: string | null = null;
 
 export function setSessionToken(token: string | null): void {
@@ -27,7 +30,11 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers.Authorization = `Bearer ${sessionToken}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    ...options,
+    credentials: 'include',
+    headers,
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || 'Something went wrong.');
@@ -35,26 +42,83 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   return data as T;
 }
 
+export function fetchPublicAuthConfig(): Promise<{
+  botUsername: string;
+  telegramBotReady: boolean;
+}> {
+  return apiRequest('/api/auth/public-config');
+}
+
+export async function restoreSessionApi(): Promise<{
+  authenticated: boolean;
+  token?: string;
+  member?: MemberProfile;
+  isAdmin?: boolean;
+  verifiedViaTelegram?: boolean;
+}> {
+  const res = await apiRequest<{
+    authenticated: boolean;
+    token?: string;
+    member?: MemberProfile;
+    isAdmin?: boolean;
+    verifiedViaTelegram?: boolean;
+  }>('/api/auth/session');
+  if (res.authenticated && res.token) {
+    setSessionToken(res.token);
+  }
+  return res;
+}
+
 export async function authenticateTelegram(params: {
   initData: string;
-  previewRole?: 'admin' | 'member';
 }): Promise<{
   token: string;
   member: MemberProfile;
   isAdmin: boolean;
-  mode: 'telegram' | 'preview';
+  verifiedViaTelegram: boolean;
 }> {
   const res = await apiRequest<{
     token: string;
     member: MemberProfile;
     isAdmin: boolean;
-    mode: 'telegram' | 'preview';
+    verifiedViaTelegram: boolean;
   }>('/api/auth/telegram', {
     method: 'POST',
     body: JSON.stringify(params),
   });
   setSessionToken(res.token);
   return res;
+}
+
+export async function authenticateTelegramWidget(payload: Record<string, unknown>): Promise<{
+  token: string;
+  member: MemberProfile;
+  isAdmin: boolean;
+  verifiedViaTelegram: boolean;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    member: MemberProfile;
+    isAdmin: boolean;
+    verifiedViaTelegram: boolean;
+  }>('/api/auth/telegram-widget', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setSessionToken(res.token);
+  return res;
+}
+
+export async function logoutApi(): Promise<void> {
+  await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  setSessionToken(null);
+}
+
+export function uploadPhotoApi(dataUrl: string): Promise<{ url: string }> {
+  return apiRequest('/api/upload', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl }),
+  });
 }
 
 export function fetchMembers(q = ''): Promise<{
@@ -115,10 +179,26 @@ export function fetchMessages(peerUid: string): Promise<{ messages: ChatMessageI
   return apiRequest(`/api/conversations/${encodeURIComponent(peerUid)}/messages`);
 }
 
-export function sendMessageApi(peerUid: string, text: string): Promise<{ message: ChatMessageItem }> {
+export function sendMessageApi(
+  peerUid: string,
+  payload: { text?: string; imageUrl?: string }
+): Promise<{ message: ChatMessageItem }> {
   return apiRequest(`/api/conversations/${encodeURIComponent(peerUid)}/messages`, {
     method: 'POST',
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendTypingApi(peerUid: string, typing: boolean): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/conversations/${encodeURIComponent(peerUid)}/typing`, {
+    method: 'POST',
+    body: JSON.stringify({ typing }),
+  });
+}
+
+export function markConversationReadApi(peerUid: string): Promise<{ ok: boolean; readCount: number }> {
+  return apiRequest(`/api/conversations/${encodeURIComponent(peerUid)}/read`, {
+    method: 'POST',
   });
 }
 
@@ -139,16 +219,22 @@ export function fetchAdminOverview(): Promise<AdminOverviewResponse> {
 
 export function openRealtimeStream(handlers: {
   onMemberUpdated?: (m: MemberProfile) => void;
+  onPresenceUpdated?: (p: PresenceEvent) => void;
+  onTypingUpdated?: (t: TypingEvent) => void;
+  onMessageReceipt?: (r: MessageReceiptEvent) => void;
   onSparkCreated?: (s: SparkItem) => void;
   onMessageCreated?: (m: ChatMessageItem) => void;
   onNotificationCreated?: (n: AlertItem) => void;
   onAdminMember?: (m: MemberProfile) => void;
   onAdminLog?: (l: AdminOverviewResponse['logs'][number]) => void;
 }): () => void {
-  if (!sessionToken || typeof EventSource === 'undefined') {
+  if (typeof EventSource === 'undefined') {
     return () => {};
   }
-  const source = new EventSource(`/api/stream?token=${encodeURIComponent(sessionToken)}`);
+  const url = sessionToken
+    ? `/api/stream?token=${encodeURIComponent(sessionToken)}`
+    : '/api/stream';
+  const source = new EventSource(url, { withCredentials: true });
 
   const bind = <T,>(event: string, cb?: (payload: T) => void) => {
     if (!cb) return;
@@ -162,6 +248,9 @@ export function openRealtimeStream(handlers: {
   };
 
   bind('member:updated', handlers.onMemberUpdated);
+  bind('presence:updated', handlers.onPresenceUpdated);
+  bind('typing:updated', handlers.onTypingUpdated);
+  bind('message:receipt', handlers.onMessageReceipt);
   bind('spark:created', handlers.onSparkCreated);
   bind('message:created', handlers.onMessageCreated);
   bind('notification:created', handlers.onNotificationCreated);

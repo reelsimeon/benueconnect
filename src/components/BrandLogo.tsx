@@ -3,84 +3,169 @@ import { BadgeCheck } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
 
 interface BrandLogoProps {
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'xl';
   showVerified?: boolean;
   showText?: boolean;
+  animated?: boolean;
+  className?: string;
 }
 
-const CIRCLE_SIZE = {
-  sm: 'w-8 h-8',
-  md: 'w-9 h-9',
-  lg: 'w-12 h-12',
+const WRAP_SIZE = {
+  sm: 'w-9 h-9 p-[2px]',
+  md: 'w-11 h-11 p-[2.5px]',
+  lg: 'w-16 h-16 p-[3px]',
+  xl: 'w-28 h-28 sm:w-32 sm:h-32 p-[4px]',
 } as const;
 
-const ICON_SIZE = {
-  sm: 'w-4 h-4',
-  md: 'w-5 h-5',
-  lg: 'w-6 h-6',
+const IMG_SIZE = {
+  sm: 'w-[84%] h-[84%]',
+  md: 'w-[84%] h-[84%]',
+  lg: 'w-[86%] h-[86%]',
+  xl: 'w-[86%] h-[86%]',
 } as const;
 
-export const InterlockingHeartsMark: React.FC<{ className?: string }> = ({
-  className = 'w-5 h-5',
-}) => (
-  <svg
-    viewBox="0 0 32 32"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="bcHeartGrad" x1="4" y1="6" x2="28" y2="26" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#FF9B85" />
-        <stop offset="55%" stopColor="#E04862" />
-        <stop offset="100%" stopColor="#C084FC" />
-      </linearGradient>
-    </defs>
-    {/* Left interlocking heart */}
-    <path
-      d="M12.5 23.5C12.5 23.5 5 18.7 5 12.9C5 9.9 7.3 7.8 10 7.8C11.7 7.8 13.1 8.6 14 9.9C14.9 8.6 16.3 7.8 18 7.8C20.7 7.8 23 9.9 23 12.9"
-      stroke="url(#bcHeartGrad)"
-      strokeWidth="2.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    {/* Right interlocking heart overlapping cleanly */}
-    <path
-      d="M19.5 24.4C19.5 24.4 12.2 19.7 12.2 14.3C12.2 11.7 14.2 9.8 16.6 9.8C18.1 9.8 19.3 10.6 20.1 11.7C20.9 10.6 22.1 9.8 23.6 9.8C26 9.8 28 11.7 28 14.3C28 19.7 19.5 24.4 19.5 24.4Z"
-      stroke="url(#bcHeartGrad)"
-      strokeWidth="2.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
+const TEXT_SIZE = {
+  sm: 'text-lg sm:text-xl',
+  md: 'text-xl sm:text-2xl',
+  lg: 'text-3xl sm:text-4xl',
+  xl: 'text-4xl sm:text-5xl',
+} as const;
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 'md',
   showVerified = true,
   showText = true,
+  animated = true,
+  className = '',
 }) => {
   return (
-    <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+    <div className={`flex items-center gap-3 min-w-0 shrink-0 ${className}`}>
       <div
-        className={`${CIRCLE_SIZE[size]} rounded-full logo-glow flex items-center justify-center shrink-0`}
+        className={`relative rounded-full shrink-0 ${WRAP_SIZE[size]} ${
+          animated ? 'animate-logo-float' : ''
+        }`}
       >
-        <InterlockingHeartsMark className={ICON_SIZE[size]} />
+        <div
+          aria-hidden="true"
+          className={`absolute inset-0 rounded-full logo-ring-conic opacity-95 ${
+            animated ? 'animate-conic-spin' : ''
+          }`}
+        />
+        <div className="relative z-10 w-full h-full logo-medallion flex items-center justify-center overflow-hidden">
+          <img
+            src={APP_CONFIG.assets.logo}
+            alt={APP_CONFIG.name}
+            className={`${IMG_SIZE[size]} object-contain ${
+              animated ? 'animate-heartbeat' : ''
+            }`}
+          />
+        </div>
       </div>
+
       {showText && (
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
+          <span
+            className={`font-display font-extrabold tracking-tight text-white whitespace-nowrap drop-shadow-[0_2px_10px_rgba(192,132,252,0.35)] ${TEXT_SIZE[size]}`}
+          >
             {APP_CONFIG.name}
           </span>
           {showVerified && (
             <BadgeCheck
-              className="w-4 h-4 text-[#A855F7] shrink-0 fill-[#A855F7]/20"
-              aria-label="Verified platform"
+              className={`${
+                size === 'xl' || size === 'lg' ? 'w-6 h-6' : 'w-4 h-4'
+              } text-[#C084FC] shrink-0 fill-[#9D4EDD]/30`}
+              aria-label="Verified"
             />
           )}
         </div>
       )}
+    </div>
+  );
+};
+
+interface AnimatedLaunchOverlayProps {
+  visible: boolean;
+  onSkip: () => void;
+}
+
+export const AnimatedLaunchOverlay: React.FC<AnimatedLaunchOverlayProps> = ({
+  visible,
+  onSkip,
+}) => {
+  if (!visible) return null;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSkip}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') onSkip();
+      }}
+      aria-label="Enter Benue Connect"
+      className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-[#0E0A19]/96 backdrop-blur-2xl cursor-pointer overflow-hidden px-6"
+    >
+      {/* Drifting Liquid Aurora Orbs */}
+      <div
+        aria-hidden="true"
+        className="absolute -top-24 -left-20 w-80 h-80 rounded-full bg-[#E04862]/30 blur-[90px] animate-aurora-a"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute -bottom-24 -right-20 w-96 h-96 rounded-full bg-[#7C3AED]/35 blur-[100px] animate-aurora-b"
+      />
+
+      <div className="relative z-10 flex flex-col items-center text-center">
+        <div className="relative">
+          <div
+            aria-hidden="true"
+            className="absolute -inset-6 rounded-full bg-gradient-to-tr from-[#FF7B6B]/25 via-[#E04862]/20 to-[#7C3AED]/30 blur-2xl animate-pulse"
+          />
+          <BrandLogo size="xl" showText={false} animated />
+        </div>
+
+        <h1 className="mt-7 font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
+          {APP_CONFIG.name}
+        </h1>
+        <p className="mt-2 text-sm sm:text-base font-medium text-purple-100/75 max-w-xs">
+          Real connections across Benue, live right now.
+        </p>
+
+        {/* Animated Heartbeat Wave Echoing Uploaded Logo */}
+        <svg
+          viewBox="0 0 320 40"
+          className="mt-7 w-56 sm:w-64 h-8"
+          fill="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="launchWaveGrad" x1="0" y1="0" x2="320" y2="0" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#FF7B6B" />
+              <stop offset="50%" stopColor="#E04862" />
+              <stop offset="100%" stopColor="#8B5CF6" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M0 20 H100 L118 20 L132 6 L146 34 L160 12 L174 28 L188 20 H320"
+            stroke="rgba(255,255,255,0.14)"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M0 20 H100 L118 20 L132 6 L146 34 L160 12 L174 28 L188 20 H320"
+            stroke="url(#launchWaveGrad)"
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="animate-wave-dash"
+          />
+        </svg>
+
+        <span className="mt-6 text-[11px] font-semibold uppercase tracking-[0.22em] text-purple-200/50">
+          Tap to enter
+        </span>
+      </div>
     </div>
   );
 };

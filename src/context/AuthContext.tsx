@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { authenticateTelegram } from '../lib/apiClient';
+import {
+  authenticateTelegram,
+  authenticateTelegramWidget,
+  fetchPublicAuthConfig,
+  logoutApi,
+  restoreSessionApi,
+} from '../lib/apiClient';
 import { initTelegramMiniApp } from '../lib/telegram';
 import type { MemberProfile } from '../types';
 
@@ -7,10 +13,13 @@ interface AuthContextValue {
   ready: boolean;
   me: MemberProfile | null;
   isAdmin: boolean;
-  mode: 'telegram' | 'preview';
+  verifiedViaTelegram: boolean;
+  botUsername: string;
+  telegramBotReady: boolean;
   authError: string | null;
   setMe: React.Dispatch<React.SetStateAction<MemberProfile | null>>;
-  switchPreviewRole: (role: 'admin' | 'member') => Promise<void>;
+  signInWithWidget: (payload: Record<string, unknown>) => Promise<void>;
+  signOut: () => Promise<void>;
   retryAuth: () => Promise<void>;
 }
 
@@ -20,22 +29,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [ready, setReady] = useState(false);
   const [me, setMe] = useState<MemberProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [mode, setMode] = useState<'telegram' | 'preview'>('preview');
+  const [verifiedViaTelegram, setVerifiedViaTelegram] = useState(false);
+  const [botUsername, setBotUsername] = useState('');
+  const [telegramBotReady, setTelegramBotReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const performAuth = useCallback(async (previewRole?: 'admin' | 'member') => {
+  const performAuth = useCallback(async () => {
     setAuthError(null);
     try {
+      // Load public non-secret Telegram bot username for web widget login
+      fetchPublicAuthConfig()
+        .then((cfg) => {
+          setBotUsername(cfg.botUsername || '');
+          setTelegramBotReady(Boolean(cfg.telegramBotReady));
+        })
+        .catch(() => {});
+
       const tg = initTelegramMiniApp();
-      const res = await authenticateTelegram({
-        initData: tg.initData,
-        previewRole: tg.isInsideTelegram ? undefined : previewRole || 'admin',
-      });
-      setMe(res.member);
-      setIsAdmin(res.isAdmin);
-      setMode(res.mode);
+
+      // 1. Inside Telegram Mini App: auto-authenticate seamlessly every launch
+      if (tg.isInsideTelegram && tg.initData) {
+        const res = await authenticateTelegram({ initData: tg.initData });
+        setMe(res.member);
+        setIsAdmin(res.isAdmin);
+        setVerifiedViaTelegram(res.verifiedViaTelegram);
+        return;
+      }
+
+      // 2. Outside Telegram: restore persistent HttpOnly cookie session (no repeated logins!)
+      const restored = await restoreSessionApi();
+      if (restored.authenticated && restored.member) {
+        setMe(restored.member);
+        setIsAdmin(Boolean(restored.isAdmin));
+        setVerifiedViaTelegram(Boolean(restored.verifiedViaTelegram));
+        return;
+      }
+
+      // 3. Not yet signed in outside Telegram: show authentic Telegram Sign-In screen
+      setMe(null);
+      setIsAdmin(false);
+      setVerifiedViaTelegram(false);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to start session.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to connect to Telegram.');
     } finally {
       setReady(true);
     }
@@ -45,14 +80,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void performAuth();
   }, [performAuth]);
 
-  const switchPreviewRole = useCallback(
-    async (role: 'admin' | 'member') => {
-      if (mode === 'telegram') return;
-      setReady(false);
-      await performAuth(role);
-    },
-    [mode, performAuth]
-  );
+  const signInWithWidget = useCallback(async (payload: Record<string, unknown>) => {
+    setAuthError(null);
+    const res = await authenticateTelegramWidget(payload);
+    setMe(res.member);
+    setIsAdmin(res.isAdmin);
+    setVerifiedViaTelegram(res.verifiedViaTelegram);
+  }, []);
+
+  const signOut = useCallback(async () => {
+    await logoutApi();
+    setMe(null);
+    setIsAdmin(false);
+    setVerifiedViaTelegram(false);
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -60,11 +101,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ready,
         me,
         isAdmin,
-        mode,
+        verifiedViaTelegram,
+        botUsername,
+        telegramBotReady,
         authError,
         setMe,
-        switchPreviewRole,
-        retryAuth: () => performAuth(),
+        signInWithWidget,
+        signOut,
+        retryAuth: performAuth,
       }}
     >
       {children}

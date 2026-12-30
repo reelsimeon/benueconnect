@@ -4,7 +4,7 @@ importScripts('https://www.gstatic.com/firebasejs/11.6.1/firebase-app-compat.js'
 importScripts('https://www.gstatic.com/firebasejs/11.6.1/firebase-messaging-compat.js');
 
 const APP_NAME = 'Benue Connect';
-const DEFAULT_ICON = '/src/assets/images/app_icon_benue_1798588454274.jpg';
+const DEFAULT_ICON = '/assets/aistudio/IMG_4092_c3caa479.png';
 
 let messagingInitialized = false;
 

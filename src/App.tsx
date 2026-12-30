@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -13,7 +13,7 @@ import {
 import { APP_CONFIG, getInviteShareText } from './config/appConfig';
 import { AdminMonitorView } from './components/AdminMonitorView';
 import { Avatar } from './components/Avatar';
-import { BrandLogo } from './components/BrandLogo';
+import { AnimatedLaunchOverlay, BrandLogo } from './components/BrandLogo';
 import { ChatView } from './components/ChatView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExploreView } from './components/ExploreView';
@@ -22,6 +22,7 @@ import { MemberProfileModal } from './components/MemberProfileModal';
 import { NotificationToast, type ToastAlert } from './components/NotificationToast';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { SparksView } from './components/SparksView';
+import { TelegramWelcomeScreen } from './components/TelegramWelcomeScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useGeolocation } from './hooks/useGeolocation';
 import {
@@ -53,8 +54,19 @@ import type {
 import { formatRelativeTime } from './utils/geo';
 
 function AppShell() {
-  const { ready, me, isAdmin, mode, authError, setMe, switchPreviewRole, retryAuth } = useAuth();
+  const {
+    ready,
+    me,
+    isAdmin,
+    botUsername,
+    telegramBotReady,
+    authError,
+    setMe,
+    signInWithWidget,
+    signOut,
+  } = useAuth();
 
+  const [showLaunchSplash, setShowLaunchSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('explore');
   const [members, setMembers] = useState<MemberProfile[]>([]);
   const [likedUids, setLikedUids] = useState<string[]>([]);
@@ -63,6 +75,7 @@ function AppShell() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeChatPeer, setActiveChatPeer] = useState<MemberProfile | null>(null);
   const [liveMessages, setLiveMessages] = useState<ChatMessageItem[]>([]);
+  const [typingByUid, setTypingByUid] = useState<Record<string, boolean>>({});
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
   const [selectedMember, setSelectedMember] = useState<MemberProfile | null>(null);
@@ -71,28 +84,36 @@ function AppShell() {
 
   const [liveAdminMember, setLiveAdminMember] = useState<MemberProfile | null>(null);
   const [liveAdminLog, setLiveAdminLog] = useState<AdminLogItem | null>(null);
+  const typingClearTimersRef = useRef<Map<string, number>>(new Map());
 
   const unreadAlertCount = useMemo(() => alerts.filter((a) => !a.read).length, [alerts]);
+  const unreadChatCount = useMemo(
+    () => conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [conversations]
+  );
+
+  // Brief stylish animated logo launch screen (~1.2s, tap to skip anytime)
+  useEffect(() => {
+    const id = window.setTimeout(() => setShowLaunchSplash(false), 1250);
+    return () => window.clearTimeout(id);
+  }, []);
 
   const pushToast = useCallback((alert: ToastAlert) => {
     setToast(alert);
   }, []);
 
-  // Auto-dismiss toast after 4.5s
   useEffect(() => {
     if (!toast) return;
     const id = window.setTimeout(() => setToast(null), 4500);
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  // Listen for Google Maps quota/auth limit event from main.tsx
   useEffect(() => {
     const handler = () => setMapQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handler);
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
 
-  // Listen for notification click deep-links
   useEffect(() => {
     const handleNav = (e: Event) => {
       const detail = (e as CustomEvent<{ tab?: string; targetId?: string }>).detail;
@@ -116,14 +137,12 @@ function AppShell() {
     return () => window.removeEventListener('benue-connect-nav', handleNav);
   }, [members]);
 
-  // Ensure non-admins never stay on the private admin tab
   useEffect(() => {
     if (!isAdmin && activeTab === 'admin') {
       setActiveTab('explore');
     }
   }, [isAdmin, activeTab]);
 
-  // Live GPS tracking & sync to backend
   const geo = useGeolocation({
     enabled: Boolean(me?.shareLocation),
     onUpdate: (coords) => {
@@ -137,13 +156,10 @@ function AppShell() {
         .then((res) => {
           setMe((prev) => (prev ? { ...prev, ...res.member } : res.member));
         })
-        .catch(() => {
-          // Silent retry on next movement fix
-        });
+        .catch(() => {});
     },
   });
 
-  // Load initial community data & attach real-time stream
   useEffect(() => {
     if (!ready || !me) return;
     let cancelled = false;
@@ -164,7 +180,7 @@ function AppShell() {
         setConversations(convsRes.conversations);
         setAlerts(alertsRes.notifications);
       } catch {
-        // Initial load failure is transient; next interaction refreshes
+        // Silent retry on next interaction
       }
     };
 
@@ -183,21 +199,74 @@ function AppShell() {
           setMe((prev) => (prev ? { ...prev, ...updated } : updated));
         }
       },
+      onPresenceUpdated: (presence) => {
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.uid === presence.uid
+              ? { ...m, isOnline: presence.isOnline, lastSeenAt: presence.lastSeenAt }
+              : m
+          )
+        );
+        if (presence.uid === me.uid) {
+          setMe((prev) =>
+            prev
+              ? { ...prev, isOnline: presence.isOnline, lastSeenAt: presence.lastSeenAt }
+              : prev
+          );
+        }
+      },
+      onTypingUpdated: (event) => {
+        setTypingByUid((prev) => ({ ...prev, [event.fromUid]: event.typing }));
+        const prevTimer = typingClearTimersRef.current.get(event.fromUid);
+        if (prevTimer) window.clearTimeout(prevTimer);
+        if (event.typing) {
+          const timer = window.setTimeout(() => {
+            setTypingByUid((p) => ({ ...p, [event.fromUid]: false }));
+            typingClearTimersRef.current.delete(event.fromUid);
+          }, 5000);
+          typingClearTimersRef.current.set(event.fromUid, timer);
+        }
+      },
+      onMessageReceipt: (receipt) => {
+        setLiveMessages((prev) =>
+          prev.map((msg) => {
+            if (!receipt.messageIds.includes(msg.id)) return msg;
+            return {
+              ...msg,
+              status: receipt.status,
+              deliveredAt: receipt.status === 'delivered' ? receipt.at : msg.deliveredAt,
+              readAt: receipt.status === 'read' ? receipt.at : msg.readAt,
+            };
+          })
+        );
+        setConversations((prev) =>
+          prev.map((c) => {
+            if (c.peerUid !== receipt.peerUid || c.lastSenderUid !== me.uid) return c;
+            return { ...c, lastStatus: receipt.status };
+          })
+        );
+      },
       onSparkCreated: (spark) => {
         setSparks((prev) => (prev.some((s) => s.id === spark.id) ? prev : [spark, ...prev]));
       },
       onMessageCreated: (msg) => {
         setLiveMessages((prev) =>
-          prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-40), msg]
+          prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-60), msg]
         );
         const peerUid = msg.senderUid === me.uid ? msg.recipientUid : msg.senderUid;
         setConversations((prev) => {
+          const existing = prev.find((c) => c.peerUid === peerUid);
           const filtered = prev.filter((c) => c.peerUid !== peerUid);
+          const incomingUnread = msg.recipientUid === me.uid;
           return [
             {
               peerUid,
               lastMessageAt: msg.createdAt,
               lastText: msg.text,
+              lastImageUrl: msg.imageUrl,
+              lastSenderUid: msg.senderUid,
+              lastStatus: msg.status,
+              unreadCount: incomingUnread ? (existing?.unreadCount || 0) + 1 : 0,
               expiresAt: msg.expiresAt,
             },
             ...filtered,
@@ -255,6 +324,10 @@ function AppShell() {
       cancelled = true;
       closeStream();
       unsubFcm?.();
+      for (const timer of typingClearTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      typingClearTimersRef.current.clear();
     };
   }, [ready, me?.uid, isAdmin, pushToast, setMe]);
 
@@ -321,12 +394,22 @@ function AppShell() {
           peerUid,
           lastMessageAt: msg.createdAt,
           lastText: msg.text,
+          lastImageUrl: msg.imageUrl,
+          lastSenderUid: msg.senderUid,
+          lastStatus: msg.status,
+          unreadCount: 0,
           expiresAt: msg.expiresAt,
         },
         ...filtered,
       ];
     });
   };
+
+  const handleConversationRead = useCallback((peerUid: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.peerUid === peerUid ? { ...c, unreadCount: 0 } : c))
+    );
+  }, []);
 
   const handleToggleShareLocation = async () => {
     if (!me) return;
@@ -380,7 +463,7 @@ function AppShell() {
       }
       triggerHaptic('light');
     } catch {
-      // User dismissed native share sheet
+      // User dismissed share sheet
     }
   };
 
@@ -392,7 +475,10 @@ function AppShell() {
     }
   };
 
-  const handleOpenAlertTarget = (item: { targetTab?: 'explore' | 'discover' | 'chats' | 'sparks'; targetId?: string }) => {
+  const handleOpenAlertTarget = (item: {
+    targetTab?: 'explore' | 'discover' | 'chats' | 'sparks';
+    targetId?: string;
+  }) => {
     setShowAlertsDrawer(false);
     setToast(null);
     if (item.targetTab) setActiveTab(item.targetTab);
@@ -402,34 +488,33 @@ function AppShell() {
     }
   };
 
-  if (!ready) {
+  if (!ready || showLaunchSplash) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
-        <BrandLogo size="lg" />
-        <p className="mt-4 text-sm text-purple-100/70">Opening your Benue Connect space...</p>
-      </div>
+      <AnimatedLaunchOverlay
+        visible
+        onSkip={() => {
+          if (ready) setShowLaunchSplash(false);
+        }}
+      />
     );
   }
 
-  if (authError || !me) {
+  if (!me) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center">
-        <BrandLogo size="lg" />
-        <p className="mt-4 text-sm text-rose-200 max-w-xs">
-          {authError || 'Could not start your session right now.'}
-        </p>
-        <button
-          type="button"
-          onClick={() => void retryAuth()}
-          className="mt-5 min-h-[44px] px-6 rounded-2xl btn-coral text-white text-sm font-semibold cursor-pointer"
-        >
-          Try Again
-        </button>
-      </div>
+      <TelegramWelcomeScreen
+        botUsername={botUsername}
+        telegramBotReady={telegramBotReady}
+        authError={authError}
+        onWidgetAuth={signInWithWidget}
+      />
     );
   }
 
-  const mobileTabs: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const mobileTabs: Array<{
+    id: NavTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: 'explore', label: 'Explore', icon: Compass },
     { id: 'discover', label: 'Discover', icon: Flame },
     { id: 'chats', label: 'Chats', icon: MessageCircle },
@@ -442,16 +527,23 @@ function AppShell() {
     : mobileTabs;
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row text-white">
-      {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:flex flex-col justify-between w-64 shrink-0 sticky top-0 h-screen bg-[#150F24]/92 backdrop-blur-xl border-r border-white/10 p-5">
+    <div className="relative min-h-screen flex flex-col lg:flex-row text-white">
+      {/* Ambient Liquid Glass Aurora Layer */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden -z-10">
+        <div className="absolute -top-32 -left-24 w-[28rem] h-[28rem] rounded-full bg-[#E04862]/20 blur-[120px] animate-aurora-a" />
+        <div className="absolute top-1/3 -right-28 w-[30rem] h-[30rem] rounded-full bg-[#7C3AED]/22 blur-[130px] animate-aurora-b" />
+        <div className="absolute -bottom-32 left-1/3 w-[26rem] h-[26rem] rounded-full bg-[#FF7B6B]/14 blur-[120px] animate-aurora-a" />
+      </div>
+
+      {/* Desktop Left Liquid Glass Sidebar */}
+      <aside className="hidden lg:flex flex-col justify-between w-64 shrink-0 sticky top-0 h-screen glass-nav border-r p-5">
         <div className="space-y-8">
           <button
             type="button"
             onClick={() => setActiveTab('explore')}
             className="cursor-pointer text-left"
           >
-            <BrandLogo size="md" />
+            <BrandLogo size="sm" animated />
           </button>
 
           <nav className="space-y-1.5" aria-label="Primary navigation">
@@ -463,17 +555,17 @@ function AppShell() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full min-h-[44px] px-3.5 rounded-2xl flex items-center gap-3 text-sm font-semibold transition-all cursor-pointer ${
+                  className={`w-full min-h-[44px] px-3.5 rounded-2xl flex items-center gap-3 text-sm font-bold transition-all cursor-pointer ${
                     active
                       ? 'btn-coral text-white'
-                      : 'text-purple-100/75 hover:bg-white/6 hover:text-white'
+                      : 'text-purple-100/75 hover:bg-white/8 hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   <span>{item.label}</span>
-                  {item.id === 'chats' && unreadAlertCount > 0 && (
+                  {item.id === 'chats' && unreadChatCount > 0 && (
                     <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-[#E04862] text-[10px] font-bold text-white flex items-center justify-center">
-                      {unreadAlertCount}
+                      {unreadChatCount}
                     </span>
                   )}
                 </button>
@@ -483,7 +575,7 @@ function AppShell() {
             <button
               type="button"
               onClick={() => void handleOpenAlerts()}
-              className="w-full min-h-[44px] px-3.5 rounded-2xl flex items-center gap-3 text-sm font-semibold text-purple-100/75 hover:bg-white/6 hover:text-white cursor-pointer"
+              className="w-full min-h-[44px] px-3.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-purple-100/75 hover:bg-white/8 hover:text-white cursor-pointer"
             >
               <Bell className="w-4 h-4 shrink-0" />
               <span>Alerts</span>
@@ -499,11 +591,11 @@ function AppShell() {
         <button
           type="button"
           onClick={() => setActiveTab('profile')}
-          className="rounded-2xl glass-card-subtle p-3 flex items-center gap-3 hover:border-purple-400/40 transition-colors cursor-pointer text-left"
+          className="rounded-2xl glass-card-subtle p-3 flex items-center gap-3 hover:border-white/25 transition-colors cursor-pointer text-left"
         >
           <Avatar src={me.avatarUrl} name={me.displayName} size="sm" online showOnlineDot />
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-white truncate">{me.displayName}</p>
+            <p className="text-sm font-bold text-white truncate">{me.displayName}</p>
             <p className="text-xs text-[#C084FC] truncate">@{me.username}</p>
           </div>
         </button>
@@ -511,15 +603,14 @@ function AppShell() {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-        {/* Sticky Mobile Brand Header (hidden on full-bleed map) */}
         {activeTab !== 'discover' && (
-          <header className="lg:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between bg-[#120E1D]/90 backdrop-blur-xl border-b border-white/10">
+          <header className="lg:hidden sticky top-0 z-30 h-16 px-4 flex items-center justify-between glass-nav border-b">
             <button
               type="button"
               onClick={() => setActiveTab('explore')}
               className="cursor-pointer"
             >
-              <BrandLogo size="sm" />
+              <BrandLogo size="sm" animated />
             </button>
 
             <div className="flex items-center gap-2">
@@ -529,9 +620,7 @@ function AppShell() {
                   onClick={() => setActiveTab('admin')}
                   aria-label="Admin Monitor"
                   className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center cursor-pointer ${
-                    activeTab === 'admin'
-                      ? 'btn-coral text-white'
-                      : 'glass-card-subtle text-[#C084FC]'
+                    activeTab === 'admin' ? 'btn-coral text-white' : 'glass-pill text-[#C084FC]'
                   }`}
                 >
                   <Shield className="w-4 h-4" />
@@ -541,7 +630,7 @@ function AppShell() {
                 type="button"
                 onClick={() => void handleOpenAlerts()}
                 aria-label="Open alerts"
-                className="relative min-h-[38px] min-w-[38px] rounded-xl glass-card-subtle flex items-center justify-center text-purple-100 cursor-pointer"
+                className="relative min-h-[38px] min-w-[38px] rounded-xl glass-pill flex items-center justify-center text-purple-100 cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {unreadAlertCount > 0 && (
@@ -554,9 +643,8 @@ function AppShell() {
           </header>
         )}
 
-        {/* Sticky amber fallback banner if map quota exceeded */}
         {mapQuotaExceeded && (
-          <div className="sticky top-14 lg:top-0 z-40 px-4 py-2.5 bg-amber-500/20 border-b border-amber-400/40 backdrop-blur-md flex items-center justify-between gap-3 text-xs text-amber-100">
+          <div className="sticky top-16 lg:top-0 z-40 px-4 py-2.5 bg-amber-500/20 border-b border-amber-400/40 backdrop-blur-md flex items-center justify-between gap-3 text-xs text-amber-100">
             <span className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
               Live Map preview limit reached. You can still browse everyone nearby in Explore.
@@ -572,7 +660,6 @@ function AppShell() {
           </div>
         )}
 
-        {/* Active View */}
         <main className="flex-1 min-w-0">
           {activeTab === 'explore' && (
             <ExploreView
@@ -581,6 +668,7 @@ function AppShell() {
               myCoords={geo.coords}
               likedUids={likedUids}
               onOpenLiveMap={() => setActiveTab('discover')}
+              onOpenChats={() => setActiveTab('chats')}
               onInviteFriends={() => void handleInviteFriends()}
               onSelectMember={setSelectedMember}
               onToggleLike={handleToggleLike}
@@ -609,8 +697,10 @@ function AppShell() {
               conversations={conversations}
               activePeer={activeChatPeer}
               liveMessages={liveMessages}
+              typingByUid={typingByUid}
               onSelectPeer={setActiveChatPeer}
               onMessageSent={handleMessageSent}
+              onConversationRead={handleConversationRead}
             />
           )}
 
@@ -630,7 +720,6 @@ function AppShell() {
             <ProfileSettingsView
               me={me}
               isAdmin={isAdmin}
-              mode={mode}
               myCoords={geo.coords}
               geoStatus={geo.status}
               geoError={geo.errorMessage}
@@ -643,7 +732,7 @@ function AppShell() {
               onRequestGeo={geo.requestNow}
               onToggleShareLocation={handleToggleShareLocation}
               onOpenAdmin={() => setActiveTab('admin')}
-              onSwitchPreviewRole={switchPreviewRole}
+              onSignOut={signOut}
               onShowToast={(title, body) =>
                 pushToast({ id: `info_${Date.now()}`, title, body })
               }
@@ -656,10 +745,10 @@ function AppShell() {
         </main>
       </div>
 
-      {/* Exact 5-Tab Bottom Navigation Bar on Mobile */}
+      {/* Exact 5-Tab Liquid Glass Bottom Navigation Bar */}
       <nav
         aria-label="Bottom navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-[#140F22]/95 backdrop-blur-xl border-t border-white/10 grid grid-cols-5"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe glass-nav border-t grid grid-cols-5"
       >
         {mobileTabs.map((item) => {
           const Icon = item.icon;
@@ -669,27 +758,24 @@ function AppShell() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
                 active ? 'text-[#FF9B85]' : 'text-purple-200/55 hover:text-purple-100'
               }`}
             >
-              <div
-                className={`relative px-3 py-1 rounded-full ${
-                  active ? 'bg-[#E04862]/20' : ''
-                }`}
-              >
+              <div className={`relative px-3 py-1 rounded-full ${active ? 'bg-[#E04862]/25' : ''}`}>
                 <Icon className="w-5 h-5" />
-                {item.id === 'chats' && unreadAlertCount > 0 && (
-                  <span className="absolute -top-0.5 right-1 w-2 h-2 rounded-full bg-[#E04862]" />
+                {item.id === 'chats' && unreadChatCount > 0 && (
+                  <span className="absolute -top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E04862] text-[9px] font-bold text-white flex items-center justify-center">
+                    {unreadChatCount}
+                  </span>
                 )}
               </div>
-              <span className="text-[10px] font-semibold tracking-tight">{item.label}</span>
+              <span className="text-[10px] font-bold tracking-tight">{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Member Quick Profile Sheet/Modal */}
       {selectedMember && (
         <MemberProfileModal
           member={selectedMember}
@@ -703,18 +789,17 @@ function AppShell() {
         />
       )}
 
-      {/* Alerts Slide-Over Drawer */}
       {showAlertsDrawer && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
           onClick={() => setShowAlertsDrawer(false)}
         >
           <div
-            className="w-full max-w-sm h-full bg-[#171126] border-l border-white/10 shadow-2xl flex flex-col"
+            className="w-full max-w-sm h-full glass-nav border-l shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-white">Alerts</h2>
+              <h2 className="font-display text-lg font-extrabold text-white">Alerts</h2>
               <button
                 type="button"
                 onClick={() => setShowAlertsDrawer(false)}
@@ -728,9 +813,9 @@ function AppShell() {
               {alerts.length === 0 ? (
                 <div className="p-8 text-center">
                   <Bell className="w-8 h-8 mx-auto text-purple-200/35 mb-2" />
-                  <p className="text-sm font-semibold text-white">All caught up</p>
+                  <p className="text-sm font-bold text-white">All caught up</p>
                   <p className="mt-1 text-xs text-purple-200/55">
-                    New likes, sparks, and messages will pop up right here.
+                    New likes, sparks, photos, and messages will pop up right here.
                   </p>
                 </div>
               ) : (
@@ -739,11 +824,11 @@ function AppShell() {
                     key={n.id}
                     type="button"
                     onClick={() => handleOpenAlertTarget(n)}
-                    className="w-full px-5 py-3.5 flex items-start gap-3 hover:bg-white/5 text-left cursor-pointer"
+                    className="w-full px-5 py-3.5 flex items-start gap-3 hover:bg-white/6 text-left cursor-pointer"
                   >
                     <Avatar src={n.senderAvatarUrl} name={n.senderDisplayName} size="sm" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-white truncate">{n.title}</p>
+                      <p className="text-sm font-bold text-white truncate">{n.title}</p>
                       <p className="text-xs text-purple-100/70 line-clamp-2 mt-0.5">{n.body}</p>
                       <p className="text-[11px] font-mono-data text-purple-200/45 mt-1">
                         {formatRelativeTime(n.createdAt)}
@@ -757,7 +842,6 @@ function AppShell() {
         </div>
       )}
 
-      {/* In-App Floating Toast */}
       <NotificationToast
         alert={toast}
         onDismiss={() => setToast(null)}

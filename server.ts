@@ -10,7 +10,9 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_USERNAME = 'simeonfitness';
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const COOKIE_NAME = 'bc_session';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const DB_PATH = path.resolve(DATA_DIR, 'benue-connect.json');
 
 // Session signing key (never hardcoded; ephemeral fallback if env unset)
@@ -25,20 +27,25 @@ const MSG_KEY = crypto
   .digest();
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
+const SAFE_UPLOAD_FILE_RE = /^img_[a-z0-9]+_[a-f0-9]+\.(jpg|png|webp)$/;
+
+type MessageStatus = 'sent' | 'delivered' | 'read';
 
 interface MemberRecord {
   uid: string;
-  telegramId?: number;
+  telegramId: number;
   username: string;
   usernameLower: string;
   displayName: string;
   age: number;
   bio: string;
+  vibe?: string;
   avatarUrl: string;
   city: string;
   interests: string[];
   verified: boolean;
   verifiedVia: string;
+  verifiedViaTelegram: boolean;
   isOnline: boolean;
   shareLocation: boolean;
   lat?: number;
@@ -90,6 +97,10 @@ interface EncryptedMessageRecord {
   ciphertext: string;
   iv: string;
   authTag: string;
+  imageUrl?: string;
+  status: MessageStatus;
+  deliveredAt?: number;
+  readAt?: number;
   createdAt: number;
   expiresAt: number;
 }
@@ -154,6 +165,7 @@ function encryptText(plaintext: string): { ciphertext: string; iv: string; authT
 }
 
 function decryptText(rec: EncryptedMessageRecord): string {
+  if (!rec.ciphertext) return '';
   try {
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
@@ -167,86 +179,72 @@ function decryptText(rec: EncryptedMessageRecord): string {
     ]);
     return out.toString('utf8');
   } catch {
-    return 'Message unavailable.';
+    return '';
   }
 }
 
 function createInitialStore(): StoreShape {
-  const t = nowMs();
-  const simeon: MemberRecord = {
-    uid: 'tg_simeon_admin',
-    username: 'simeonfitness',
-    usernameLower: 'simeonfitness',
-    displayName: 'Simeon',
-    age: 26,
-    bio: 'Fitness coach in Makurdi. Building Benue Connect for genuine local connections.',
-    avatarUrl: '/src/assets/images/avatar_simeon_1798588454731.jpg',
-    city: 'High Level, Makurdi',
-    interests: ['Fitness', 'Music', 'Travel', 'Coffee'],
-    verified: true,
-    verifiedVia: 'Telegram Mini App',
-    isOnline: true,
-    shareLocation: true,
-    lat: 7.7337,
-    lng: 8.5214,
-    accuracyMeters: 18,
-    notificationsEnabled: true,
-    notificationSound: true,
-    lastSeenAt: t,
-    createdAt: t - 86400000 * 5,
-    updatedAt: t,
-  };
-
+  // Zero AI/fake member profiles — only real Telegram-authenticated accounts enter the directory.
   return {
-    members: { [simeon.uid]: simeon },
+    members: {},
     likes: [],
     sparks: [],
     matches: [],
     messages: [],
     notifications: [],
-    adminLogs: [
-      {
-        id: makeId('log'),
-        actorUid: simeon.uid,
-        actorUsername: simeon.username,
-        eventType: 'signup',
-        summary: 'Simeon (@simeonfitness) initialized Benue Connect.',
-        createdAt: t - 86400000 * 5,
-      },
-    ],
+    adminLogs: [],
   };
 }
 
 let store: StoreShape = createInitialStore();
 
+function ensureDirs(): void {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
 function loadStore(): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    ensureDirs();
     if (fs.existsSync(DB_PATH)) {
       const raw = fs.readFileSync(DB_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as StoreShape;
-      if (parsed && parsed.members) {
-        store = {
-          members: parsed.members || {},
-          likes: Array.isArray(parsed.likes) ? parsed.likes : [],
-          sparks: Array.isArray(parsed.sparks) ? parsed.sparks : [],
-          matches: Array.isArray(parsed.matches) ? parsed.matches : [],
-          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-          adminLogs: Array.isArray(parsed.adminLogs) ? parsed.adminLogs : [],
+      const parsed = JSON.parse(raw) as Partial<StoreShape>;
+      const cleanMembers: Record<string, MemberRecord> = {};
+      for (const [uid, m] of Object.entries(parsed.members || {})) {
+        // Drop legacy preview/AI-seeded accounts on upgrade
+        if (uid === 'tg_guest_preview' || uid === 'tg_simeon_admin') continue;
+        cleanMembers[uid] = {
+          ...m,
+          verifiedViaTelegram: Boolean(m.verifiedViaTelegram),
+          isOnline: false,
+          avatarUrl: m.avatarUrl?.startsWith('/src/assets/images/avatar_') ? '' : m.avatarUrl || '',
         };
       }
+      store = {
+        members: cleanMembers,
+        likes: Array.isArray(parsed.likes) ? parsed.likes : [],
+        sparks: Array.isArray(parsed.sparks) ? parsed.sparks : [],
+        matches: Array.isArray(parsed.matches) ? parsed.matches : [],
+        messages: Array.isArray(parsed.messages)
+          ? parsed.messages.map((msg) => ({
+              ...msg,
+              status: msg.status || (msg.readAt ? 'read' : msg.deliveredAt ? 'delivered' : 'sent'),
+            }))
+          : [],
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        adminLogs: Array.isArray(parsed.adminLogs) ? parsed.adminLogs : [],
+      };
     } else {
       persistStore();
     }
   } catch (err) {
-    console.warn('Could not load existing store, starting fresh:', err);
+    console.warn('Could not load existing store, starting clean:', err);
   }
 }
 
 function persistStore(): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    ensureDirs();
     const safeTarget = path.resolve(DB_PATH);
     if (!safeTarget.startsWith(DATA_DIR + path.sep)) return;
     const tmp = path.resolve(DATA_DIR, '.benue-connect.tmp');
@@ -257,14 +255,41 @@ function persistStore(): void {
   }
 }
 
+function removeExpiredUploadFile(imageUrl?: string): void {
+  if (!imageUrl || !imageUrl.startsWith('/api/uploads/')) return;
+  const filename = imageUrl.slice('/api/uploads/'.length);
+  if (!SAFE_UPLOAD_FILE_RE.test(filename)) return;
+  // Keep file if still used as a member avatar
+  if (Object.values(store.members).some((m) => m.avatarUrl === imageUrl)) return;
+  const fullPath = path.resolve(UPLOADS_DIR, filename);
+  if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) return;
+  try {
+    if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 function purgeExpired(): boolean {
   const cutoff = nowMs();
   const prevMsg = store.messages.length;
   const prevNotif = store.notifications.length;
-  store.messages = store.messages.filter((m) => m.expiresAt > cutoff);
+  const expiredImages: string[] = [];
+
+  store.messages = store.messages.filter((m) => {
+    if (m.expiresAt <= cutoff) {
+      if (m.imageUrl) expiredImages.push(m.imageUrl);
+      return false;
+    }
+    return true;
+  });
   store.notifications = store.notifications.filter((n) => n.expiresAt > cutoff);
+
   const changed = store.messages.length !== prevMsg || store.notifications.length !== prevNotif;
-  if (changed) persistStore();
+  if (changed) {
+    persistStore();
+    for (const img of expiredImages) removeExpiredUploadFile(img);
+  }
   return changed;
 }
 
@@ -274,13 +299,20 @@ setInterval(() => {
   purgeExpired();
 }, 60 * 60 * 1000);
 
-// --- SSE Real-Time Broadcaster ---
+// --- Real-Time SSE Presence & Event Broadcaster ---
 interface SseClient {
   uid: string;
   isAdmin: boolean;
   res: Response;
 }
+
 const sseClients = new Set<SseClient>();
+const userSockets = new Map<string, Set<SseClient>>();
+const offlineTimers = new Map<string, NodeJS.Timeout>();
+
+function isUserOnline(uid: string): boolean {
+  return (userSockets.get(uid)?.size || 0) > 0;
+}
 
 function broadcast(event: string, data: unknown, predicate?: (c: SseClient) => boolean): void {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -290,6 +322,35 @@ function broadcast(event: string, data: unknown, predicate?: (c: SseClient) => b
       client.res.write(payload);
     } catch {
       sseClients.delete(client);
+      userSockets.get(client.uid)?.delete(client);
+    }
+  }
+}
+
+function markPendingMessagesDeliveredFor(uid: string): void {
+  const t = nowMs();
+  const deliveredBySender = new Map<string, string[]>();
+  let changed = false;
+
+  for (const msg of store.messages) {
+    if (msg.recipientUid === uid && msg.status === 'sent') {
+      msg.status = 'delivered';
+      msg.deliveredAt = t;
+      changed = true;
+      const list = deliveredBySender.get(msg.senderUid) || [];
+      list.push(msg.id);
+      deliveredBySender.set(msg.senderUid, list);
+    }
+  }
+
+  if (changed) {
+    persistStore();
+    for (const [senderUid, messageIds] of deliveredBySender.entries()) {
+      broadcast(
+        'message:receipt',
+        { peerUid: uid, messageIds, status: 'delivered', at: t },
+        (c) => c.uid === senderUid
+      );
     }
   }
 }
@@ -323,11 +384,12 @@ function addNotification(params: Omit<NotificationRecord, 'id' | 'read' | 'creat
   broadcast('notification:created', notif, (c) => c.uid === params.recipientUid);
 }
 
-// --- Session Tokens ---
+// --- Session Tokens & Persistent HttpOnly Cookie ---
 interface SessionPayload {
   uid: string;
   usernameLower: string;
   isAdmin: boolean;
+  verifiedViaTelegram: boolean;
   iat: number;
 }
 
@@ -353,7 +415,63 @@ function verifySession(token?: string | null): SessionPayload | null {
   }
 }
 
-// --- Telegram initData Cryptographic Verification ---
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie || '';
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function extractRequestToken(req: Request): string {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookies(req);
+  if (cookies[COOKIE_NAME]) return cookies[COOKIE_NAME];
+  return '';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const attrs = [
+    `${COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `SameSite=${isHttps ? 'None' : 'Lax'}`,
+    `Max-Age=${30 * 24 * 60 * 60}`,
+  ];
+  if (isHttps) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const attrs = [
+    `${COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    `SameSite=${isHttps ? 'None' : 'Lax'}`,
+    'Max-Age=0',
+  ];
+  if (isHttps) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+// --- Official Telegram Cryptographic Verifications ---
 interface TelegramUser {
   id: number;
   first_name: string;
@@ -383,9 +501,48 @@ function verifyTelegramInitData(initData: string): TelegramUser | null {
     const b = Buffer.from(computedHash, 'hex');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
+    const authDate = Number(params.get('auth_date') || 0);
+    if (authDate && Math.floor(Date.now() / 1000) - authDate > 86400 * 7) return null;
+
     const userStr = params.get('user');
     if (!userStr) return null;
     return JSON.parse(userStr) as TelegramUser;
+  } catch {
+    return null;
+  }
+}
+
+function verifyTelegramLoginWidget(payload: Record<string, unknown>): TelegramUser | null {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const receivedHash = typeof payload.hash === 'string' ? payload.hash : '';
+  const id = Number(payload.id);
+  const firstName = typeof payload.first_name === 'string' ? payload.first_name : '';
+  const authDate = Number(payload.auth_date || 0);
+  if (!botToken || !receivedHash || !Number.isFinite(id) || !firstName) return null;
+  if (!authDate || Math.floor(Date.now() / 1000) - authDate > 86400) return null;
+
+  try {
+    const allowedKeys = ['auth_date', 'first_name', 'id', 'last_name', 'photo_url', 'username'];
+    const dataCheckString = allowedKeys
+      .filter((k) => payload[k] !== undefined && payload[k] !== null && payload[k] !== '')
+      .sort()
+      .map((k) => `${k}=${String(payload[k])}`)
+      .join('\n');
+
+    const secretKey = crypto.createHash('sha256').update(botToken).digest();
+    const computedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+
+    const a = Buffer.from(receivedHash, 'hex');
+    const b = Buffer.from(computedHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    return {
+      id,
+      first_name: firstName,
+      last_name: typeof payload.last_name === 'string' ? payload.last_name : undefined,
+      username: typeof payload.username === 'string' ? payload.username : undefined,
+      photo_url: typeof payload.photo_url === 'string' ? payload.photo_url : undefined,
+    };
   } catch {
     return null;
   }
@@ -407,12 +564,13 @@ function publicMemberView(m: MemberRecord) {
     displayName: m.displayName,
     age: m.age,
     bio: m.bio,
+    vibe: m.vibe || '',
     avatarUrl: m.avatarUrl,
     city: m.city,
     interests: m.interests,
     verified: m.verified,
     verifiedVia: m.verifiedVia,
-    isOnline: m.isOnline,
+    isOnline: isUserOnline(m.uid) || m.isOnline,
     shareLocation: m.shareLocation,
     lat: m.shareLocation ? m.lat : undefined,
     lng: m.shareLocation ? m.lng : undefined,
@@ -431,16 +589,132 @@ function selfMemberView(m: MemberRecord) {
   };
 }
 
+function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean): MemberRecord {
+  const uid = `tg_${tgUser.id}`;
+  const t = nowMs();
+  let member = store.members[uid];
+  const realPhoto =
+    typeof tgUser.photo_url === 'string' && tgUser.photo_url.startsWith('https://')
+      ? tgUser.photo_url
+      : '';
+
+  if (!member) {
+    const candidate = sanitizeUsername(
+      tgUser.username || `${tgUser.first_name}_${tgUser.id.toString().slice(-3)}`
+    );
+    const uniqueLower = candidate.toLowerCase();
+    const collision = Object.values(store.members).some((m) => m.usernameLower === uniqueLower);
+    const finalHandle =
+      uniqueLower === ADMIN_USERNAME && !verifiedViaTelegram
+        ? `member_${tgUser.id.toString().slice(-5)}`
+        : collision
+          ? `${candidate.slice(0, 18)}_${tgUser.id.toString().slice(-4)}`
+          : candidate.length >= 3
+            ? candidate
+            : `user_${tgUser.id.toString().slice(-5)}`;
+
+    const fullName =
+      [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim().slice(0, 60) ||
+      'Member';
+
+    member = {
+      uid,
+      telegramId: tgUser.id,
+      username: finalHandle,
+      usernameLower: finalHandle.toLowerCase(),
+      displayName: fullName,
+      age: 18,
+      bio: '',
+      vibe: '',
+      avatarUrl: realPhoto,
+      city: '',
+      interests: [],
+      verified: verifiedViaTelegram,
+      verifiedVia: verifiedViaTelegram ? 'Telegram' : 'Telegram',
+      verifiedViaTelegram,
+      isOnline: true,
+      shareLocation: false,
+      notificationsEnabled: true,
+      notificationSound: true,
+      lastSeenAt: t,
+      createdAt: t,
+      updatedAt: t,
+    };
+    store.members[uid] = member;
+    addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined via Telegram.`);
+    broadcast('member:updated', publicMemberView(member));
+    broadcast('admin:member', member, (c) => c.isAdmin);
+  } else {
+    member.isOnline = true;
+    member.lastSeenAt = t;
+    member.updatedAt = t;
+    if (verifiedViaTelegram) {
+      member.verified = true;
+      member.verifiedViaTelegram = true;
+      // Keep admin handle synced authentically from Telegram
+      if (tgUser.username) {
+        const cleanTg = sanitizeUsername(tgUser.username);
+        if (cleanTg.toLowerCase() === ADMIN_USERNAME) {
+          member.username = cleanTg;
+          member.usernameLower = cleanTg.toLowerCase();
+        }
+      }
+    }
+    if (realPhoto && !member.avatarUrl) {
+      member.avatarUrl = realPhoto;
+    }
+    persistStore();
+    broadcast('member:updated', publicMemberView(member));
+    broadcast('admin:member', member, (c) => c.isAdmin);
+  }
+  return member;
+}
+
+function isStrictAdmin(member: MemberRecord): boolean {
+  return member.verifiedViaTelegram && member.usernameLower === ADMIN_USERNAME;
+}
+
+function messageViewOf(m: EncryptedMessageRecord) {
+  return {
+    id: m.id,
+    senderUid: m.senderUid,
+    recipientUid: m.recipientUid,
+    text: decryptText(m),
+    imageUrl: m.imageUrl,
+    status: m.status,
+    deliveredAt: m.deliveredAt,
+    readAt: m.readAt,
+    createdAt: m.createdAt,
+    expiresAt: m.expiresAt,
+  };
+}
+
+function detectImageMagicBytes(buf: Buffer): { ext: 'jpg' | 'png' | 'webp'; mime: string } | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
 interface AuthedRequest extends Request {
   session?: SessionPayload;
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const token = extractRequestToken(req);
   const session = verifySession(token);
   if (!session || !store.members[session.uid]) {
-    res.status(401).json({ error: 'Session expired. Please reopen the app.' });
+    res.status(401).json({ error: 'Please sign in with Telegram to continue.' });
     return;
   }
   req.session = session;
@@ -448,8 +722,13 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
 }
 
 function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
-  if (!req.session || !req.session.isAdmin || req.session.usernameLower !== ADMIN_USERNAME) {
-    res.status(403).json({ error: 'Access restricted.' });
+  if (
+    !req.session ||
+    !req.session.isAdmin ||
+    !req.session.verifiedViaTelegram ||
+    req.session.usernameLower !== ADMIN_USERNAME
+  ) {
+    res.status(403).json({ error: 'Access restricted to t.me/simeonfitness.' });
     return;
   }
   next();
@@ -457,147 +736,188 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '512kb' }));
+  app.set('trust proxy', 1);
 
-  // 1. Telegram Mini App auto-authentication (with silent desktop preview fallback)
-  app.post('/api/auth/telegram', (req: Request, res: Response) => {
-    const body = req.body as { initData?: string; previewUser?: TelegramUser; previewRole?: string };
-    const initData = typeof body?.initData === 'string' ? body.initData : '';
-    const botTokenConfigured = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
-
-    let tgUser: TelegramUser | null = null;
-    let verifiedMode = false;
-
-    if (initData) {
-      if (botTokenConfigured) {
-        tgUser = verifyTelegramInitData(initData);
-        verifiedMode = Boolean(tgUser);
-      } else {
-        // Parse unverified initData only when TELEGRAM_BOT_TOKEN is not yet configured in preview
-        try {
-          const parsed = new URLSearchParams(initData).get('user');
-          if (parsed) tgUser = JSON.parse(parsed) as TelegramUser;
-        } catch {
-          tgUser = null;
-        }
-      }
-    }
-
-    // Silent preview fallback ONLY when opened outside Telegram
-    if (!tgUser) {
-      const uid =
-        body?.previewRole === 'member' ? 'tg_guest_preview' : 'tg_simeon_admin';
-      let member = store.members[uid];
-      if (!member) {
-        const t = nowMs();
-        member = {
-          uid,
-          username: body?.previewRole === 'member' ? 'terna_benue' : 'simeonfitness',
-          usernameLower: body?.previewRole === 'member' ? 'terna_benue' : 'simeonfitness',
-          displayName: body?.previewRole === 'member' ? 'Terna' : 'Simeon',
-          age: body?.previewRole === 'member' ? 24 : 26,
-          bio:
-            body?.previewRole === 'member'
-              ? 'Love music, good food, and meeting genuine people around town.'
-              : 'Fitness coach in Makurdi. Building Benue Connect for genuine local connections.',
-          avatarUrl:
-            body?.previewRole === 'member'
-              ? ''
-              : '/src/assets/images/avatar_simeon_1798588454731.jpg',
-          city: body?.previewRole === 'member' ? 'Wadata, Makurdi' : 'High Level, Makurdi',
-          interests: ['Music', 'Foodie', 'Coffee'],
-          verified: true,
-          verifiedVia: 'Preview Mode',
-          isOnline: true,
-          shareLocation: false,
-          notificationsEnabled: true,
-          notificationSound: true,
-          lastSeenAt: t,
-          createdAt: t,
-          updatedAt: t,
-        };
-        store.members[uid] = member;
-        addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined.`);
-      } else {
-        member.isOnline = true;
-        member.lastSeenAt = nowMs();
-        member.updatedAt = nowMs();
-      }
-      persistStore();
-      const isAdmin = member.usernameLower === ADMIN_USERNAME;
-      const token = signSession({ uid: member.uid, usernameLower: member.usernameLower, isAdmin, iat: nowMs() });
-      res.json({ token, member: selfMemberView(member), isAdmin, mode: 'preview', verifiedViaTelegram: false });
+  // Higher limit strictly for validated photo upload route
+  app.post('/api/upload', express.json({ limit: '4mb' }), requireAuth, (req: AuthedRequest, res: Response) => {
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+    const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Upload a valid JPG, PNG, or WebP photo.' });
       return;
     }
 
-    const uid = `tg_${tgUser.id}`;
-    let member = store.members[uid];
-    const t = nowMs();
-    if (!member) {
-      const candidate = sanitizeUsername(tgUser.username || `${tgUser.first_name}_${tgUser.id.toString().slice(-3)}`);
-      const uniqueLower = candidate.toLowerCase();
-      const collision = Object.values(store.members).some((m) => m.usernameLower === uniqueLower);
-      const finalHandle =
-        uniqueLower === ADMIN_USERNAME && !verifiedMode
-          ? `member_${tgUser.id.toString().slice(-5)}`
-          : collision
-            ? `${candidate.slice(0, 18)}_${tgUser.id.toString().slice(-4)}`
-            : candidate.length >= 3
-              ? candidate
-              : `user_${tgUser.id.toString().slice(-5)}`;
-
-      const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim().slice(0, 60) || 'Member';
-      member = {
-        uid,
-        telegramId: tgUser.id,
-        username: finalHandle,
-        usernameLower: finalHandle.toLowerCase(),
-        displayName: fullName,
-        age: 18,
-        bio: '',
-        avatarUrl: typeof tgUser.photo_url === 'string' && tgUser.photo_url.startsWith('https://') ? tgUser.photo_url : '',
-        city: '',
-        interests: [],
-        verified: true,
-        verifiedVia: 'Telegram Mini App',
-        isOnline: true,
-        shareLocation: false,
-        notificationsEnabled: true,
-        notificationSound: true,
-        lastSeenAt: t,
-        createdAt: t,
-        updatedAt: t,
-      };
-      store.members[uid] = member;
-      addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined via Telegram.`);
-      broadcast('member:updated', publicMemberView(member));
-      broadcast('admin:member', member, (c) => c.isAdmin);
-    } else {
-      member.isOnline = true;
-      member.lastSeenAt = t;
-      member.updatedAt = t;
-      if (typeof tgUser.photo_url === 'string' && tgUser.photo_url.startsWith('https://') && !member.avatarUrl) {
-        member.avatarUrl = tgUser.photo_url;
-      }
-      persistStore();
-      broadcast('member:updated', publicMemberView(member));
-      broadcast('admin:member', member, (c) => c.isAdmin);
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0 || buffer.length > 2.5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Photo must be under 2.5 MB.' });
+      return;
     }
 
-    const isAdmin = member.usernameLower === ADMIN_USERNAME;
-    const token = signSession({ uid: member.uid, usernameLower: member.usernameLower, isAdmin, iat: t });
+    const detected = detectImageMagicBytes(buffer);
+    if (!detected) {
+      res.status(400).json({ error: 'Unsupported or corrupted image file.' });
+      return;
+    }
+
+    ensureDirs();
+    const filename = `img_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
+    const fullPath = path.resolve(UPLOADS_DIR, filename);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(fullPath, buffer);
+    res.json({ url: `/api/uploads/${filename}` });
+  });
+
+  app.use(express.json({ limit: '512kb' }));
+
+  // Serve uploaded chat/profile photos securely
+  app.get('/api/uploads/:filename', (req: Request, res: Response) => {
+    const filename = path.basename(String(req.params.filename || ''));
+    if (!SAFE_UPLOAD_FILE_RE.test(filename)) {
+      res.status(404).end();
+      return;
+    }
+    const token = extractRequestToken(req);
+    const session = verifySession(token);
+    if (!session || !store.members[session.uid]) {
+      res.status(401).end();
+      return;
+    }
+    const fullPath = path.resolve(UPLOADS_DIR, filename);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(fullPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.sendFile(fullPath);
+  });
+
+  // Public non-secret config for official Telegram Login Widget
+  app.get('/api/auth/public-config', (_req: Request, res: Response) => {
+    const botUsername = (process.env.TELEGRAM_BOT_USERNAME || '').trim().replace(/^@+/, '');
+    res.json({
+      botUsername,
+      telegramBotReady: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+    });
+  });
+
+  // Restore persistent cookie session (no repeated logins)
+  app.get('/api/auth/session', (req: Request, res: Response) => {
+    const token = extractRequestToken(req);
+    const session = verifySession(token);
+    if (!session || !store.members[session.uid]) {
+      res.json({ authenticated: false });
+      return;
+    }
+    const member = store.members[session.uid];
+    const isAdmin = isStrictAdmin(member);
+    res.json({
+      authenticated: true,
+      token,
+      member: selfMemberView(member),
+      isAdmin,
+      verifiedViaTelegram: member.verifiedViaTelegram,
+    });
+  });
+
+  // 1a. Telegram Mini App auto-authentication
+  app.post('/api/auth/telegram', (req: Request, res: Response) => {
+    const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    const botTokenConfigured = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+
+    if (!initData) {
+      res.status(401).json({ error: 'Open Benue Connect from your Telegram account to sign in.' });
+      return;
+    }
+
+    let tgUser: TelegramUser | null = null;
+    let verifiedViaTelegram = false;
+
+    if (botTokenConfigured) {
+      tgUser = verifyTelegramInitData(initData);
+      verifiedViaTelegram = Boolean(tgUser);
+      if (!tgUser) {
+        res.status(401).json({ error: 'Telegram sign-in could not be verified.' });
+        return;
+      }
+    } else {
+      try {
+        const parsed = new URLSearchParams(initData).get('user');
+        if (parsed) tgUser = JSON.parse(parsed) as TelegramUser;
+      } catch {
+        tgUser = null;
+      }
+      if (!tgUser || !tgUser.id) {
+        res.status(401).json({ error: 'Invalid Telegram profile data.' });
+        return;
+      }
+    }
+
+    const member = upsertTelegramMember(tgUser, verifiedViaTelegram);
+    const isAdmin = isStrictAdmin(member);
+    const token = signSession({
+      uid: member.uid,
+      usernameLower: member.usernameLower,
+      isAdmin,
+      verifiedViaTelegram: member.verifiedViaTelegram,
+      iat: nowMs(),
+    });
+    setSessionCookie(req, res, token);
     res.json({
       token,
       member: selfMemberView(member),
       isAdmin,
-      mode: 'telegram',
-      verifiedViaTelegram: verifiedMode,
+      verifiedViaTelegram: member.verifiedViaTelegram,
     });
   });
 
-  // 2. Real-time SSE stream
+  // 1b. Official Telegram Login Widget callback (for web browsers outside Telegram)
+  app.post('/api/auth/telegram-widget', (req: Request, res: Response) => {
+    const payload = (req.body || {}) as Record<string, unknown>;
+    const tgUser = verifyTelegramLoginWidget(payload);
+    if (!tgUser) {
+      res.status(401).json({ error: 'Telegram login verification failed.' });
+      return;
+    }
+    const member = upsertTelegramMember(tgUser, true);
+    const isAdmin = isStrictAdmin(member);
+    const token = signSession({
+      uid: member.uid,
+      usernameLower: member.usernameLower,
+      isAdmin,
+      verifiedViaTelegram: true,
+      iat: nowMs(),
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      member: selfMemberView(member),
+      isAdmin,
+      verifiedViaTelegram: true,
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = extractRequestToken(req);
+    const session = verifySession(token);
+    if (session && store.members[session.uid]) {
+      const m = store.members[session.uid];
+      m.isOnline = false;
+      m.lastSeenAt = nowMs();
+      persistStore();
+      broadcast('presence:updated', { uid: m.uid, isOnline: false, lastSeenAt: m.lastSeenAt });
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // 2. Real-time SSE stream with instant online/offline presence & delivery receipts
   app.get('/api/stream', (req: Request, res: Response) => {
-    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const token = queryToken || extractRequestToken(req);
     const session = verifySession(token);
     if (!session || !store.members[session.uid]) {
       res.status(401).end();
@@ -609,8 +929,32 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const client: SseClient = { uid: session.uid, isAdmin: session.isAdmin, res };
+    const uid = session.uid;
+    const client: SseClient = { uid, isAdmin: session.isAdmin, res };
     sseClients.add(client);
+
+    const existingTimer = offlineTimers.get(uid);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      offlineTimers.delete(uid);
+    }
+
+    let set = userSockets.get(uid);
+    if (!set) {
+      set = new Set();
+      userSockets.set(uid, set);
+    }
+    const wasOffline = set.size === 0;
+    set.add(client);
+
+    if (wasOffline && store.members[uid]) {
+      const t = nowMs();
+      store.members[uid].isOnline = true;
+      store.members[uid].lastSeenAt = t;
+      broadcast('presence:updated', { uid, isOnline: true, lastSeenAt: t });
+      broadcast('admin:member', store.members[uid], (c) => c.isAdmin);
+    }
+    markPendingMessagesDeliveredFor(uid);
 
     const ping = setInterval(() => {
       try {
@@ -619,11 +963,30 @@ async function startServer() {
         clearInterval(ping);
         sseClients.delete(client);
       }
-    }, 25000);
+    }, 22000);
 
     req.on('close', () => {
       clearInterval(ping);
       sseClients.delete(client);
+      const userSet = userSockets.get(uid);
+      if (userSet) {
+        userSet.delete(client);
+        if (userSet.size === 0) {
+          userSockets.delete(uid);
+          const timer = setTimeout(() => {
+            offlineTimers.delete(uid);
+            if (!isUserOnline(uid) && store.members[uid]) {
+              const t = nowMs();
+              store.members[uid].isOnline = false;
+              store.members[uid].lastSeenAt = t;
+              persistStore();
+              broadcast('presence:updated', { uid, isOnline: false, lastSeenAt: t });
+              broadcast('admin:member', store.members[uid], (c) => c.isAdmin);
+            }
+          }, 4000);
+          offlineTimers.set(uid, timer);
+        }
+      }
     });
   });
 
@@ -637,17 +1000,19 @@ async function startServer() {
           m.usernameLower.includes(q) ||
           m.displayName.toLowerCase().includes(q) ||
           m.city.toLowerCase().includes(q) ||
+          (m.vibe || '').toLowerCase().includes(q) ||
           m.interests.some((i) => i.toLowerCase().includes(q))
       );
     }
+    const members = list.map(publicMemberView);
     res.json({
-      members: list.map(publicMemberView),
+      members,
       totalCount: Object.keys(store.members).length,
-      onlineCount: Object.values(store.members).filter((m) => m.isOnline).length,
+      onlineCount: members.filter((m) => m.isOnline).length,
     });
   });
 
-  // 4. Update own profile (validated age 18+, unique clean @username)
+  // 4. Update own profile (validated age 18+, unique clean @username, vibe, real uploaded photo)
   app.post('/api/profile', requireAuth, (req: AuthedRequest, res: Response) => {
     const member = store.members[req.session!.uid];
     const body = req.body as Partial<MemberRecord>;
@@ -688,10 +1053,15 @@ async function startServer() {
     }
 
     if (typeof body.bio === 'string') member.bio = body.bio.trim().slice(0, 280);
+    if (typeof body.vibe === 'string') member.vibe = body.vibe.trim().slice(0, 40);
     if (typeof body.city === 'string') member.city = body.city.trim().slice(0, 80);
     if (typeof body.avatarUrl === 'string') {
       const trimmed = body.avatarUrl.trim().slice(0, 500);
-      if (!trimmed || trimmed.startsWith('https://') || trimmed.startsWith('/src/assets/')) {
+      if (
+        !trimmed ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('/api/uploads/')
+      ) {
         member.avatarUrl = trimmed;
       }
     }
@@ -737,10 +1107,10 @@ async function startServer() {
     persistStore();
     broadcast('member:updated', publicMemberView(member));
     broadcast('admin:member', member, (c) => c.isAdmin);
-    res.json({ member: publicMemberView(member) });
+    res.json({ member: selfMemberView(member) });
   });
 
-  // 6. Likes, Sparks & Matches
+  // 6. Likes & Sparks
   app.get('/api/interactions', requireAuth, (req: AuthedRequest, res: Response) => {
     const uid = req.session!.uid;
     res.json({
@@ -828,23 +1198,50 @@ async function startServer() {
     res.json({ spark });
   });
 
-  // 7. Private Chats (30-day automatic retention + encrypted storage)
+  // 7. Real-Time Private Chats with Photo Sharing, Typing & Delivery/Read Receipts
   app.get('/api/conversations', requireAuth, (req: AuthedRequest, res: Response) => {
     purgeExpired();
     const uid = req.session!.uid;
-    const convMap = new Map<string, { peerUid: string; lastMessageAt: number; lastText: string; expiresAt: number }>();
+    const convMap = new Map<
+      string,
+      {
+        peerUid: string;
+        lastMessageAt: number;
+        lastText: string;
+        lastImageUrl?: string;
+        lastSenderUid: string;
+        lastStatus: MessageStatus;
+        unreadCount: number;
+        expiresAt: number;
+      }
+    >();
 
     for (const msg of store.messages) {
       if (msg.senderUid !== uid && msg.recipientUid !== uid) continue;
       const peerUid = msg.senderUid === uid ? msg.recipientUid : msg.senderUid;
       const prev = convMap.get(peerUid);
-      if (!prev || msg.createdAt > prev.lastMessageAt) {
+      const isUnread = msg.recipientUid === uid && msg.status !== 'read';
+      if (!prev) {
         convMap.set(peerUid, {
           peerUid,
           lastMessageAt: msg.createdAt,
           lastText: decryptText(msg),
+          lastImageUrl: msg.imageUrl,
+          lastSenderUid: msg.senderUid,
+          lastStatus: msg.status,
+          unreadCount: isUnread ? 1 : 0,
           expiresAt: msg.expiresAt,
         });
+      } else {
+        if (isUnread) prev.unreadCount += 1;
+        if (msg.createdAt > prev.lastMessageAt) {
+          prev.lastMessageAt = msg.createdAt;
+          prev.lastText = decryptText(msg);
+          prev.lastImageUrl = msg.imageUrl;
+          prev.lastSenderUid = msg.senderUid;
+          prev.lastStatus = msg.status;
+          prev.expiresAt = msg.expiresAt;
+        }
       }
     }
 
@@ -862,14 +1259,7 @@ async function startServer() {
     const messages = store.messages
       .filter((m) => m.convId === convId)
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((m) => ({
-        id: m.id,
-        senderUid: m.senderUid,
-        recipientUid: m.recipientUid,
-        text: decryptText(m),
-        createdAt: m.createdAt,
-        expiresAt: m.expiresAt,
-      }));
+      .map(messageViewOf);
     res.json({ messages });
   });
 
@@ -879,15 +1269,23 @@ async function startServer() {
     const peerUid = req.params.peerUid;
     const peer = store.members[peerUid];
     const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 2000) : '';
-    if (!peer || !text || peerUid === me.uid) {
-      res.status(400).json({ error: 'Write a message first.' });
+    const rawImg = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    const imageUrl =
+      rawImg && rawImg.startsWith('/api/uploads/') && SAFE_UPLOAD_FILE_RE.test(rawImg.slice('/api/uploads/'.length))
+        ? rawImg
+        : undefined;
+
+    if (!peer || (!text && !imageUrl) || peerUid === me.uid) {
+      res.status(400).json({ error: 'Write a message or attach a photo.' });
       return;
     }
 
     const convId = getConvId(me.uid, peerUid);
-    const enc = encryptText(text);
+    const enc = text ? encryptText(text) : { ciphertext: '', iv: '', authTag: '' };
     const createdAt = nowMs();
     const expiresAt = createdAt + RETENTION_MS;
+    const peerOnline = isUserOnline(peerUid);
+
     const rec: EncryptedMessageRecord = {
       id: makeId('msg'),
       convId,
@@ -896,20 +1294,16 @@ async function startServer() {
       ciphertext: enc.ciphertext,
       iv: enc.iv,
       authTag: enc.authTag,
+      imageUrl,
+      status: peerOnline ? 'delivered' : 'sent',
+      deliveredAt: peerOnline ? createdAt : undefined,
       createdAt,
       expiresAt,
     };
     store.messages.push(rec);
     persistStore();
 
-    const messageView = {
-      id: rec.id,
-      senderUid: me.uid,
-      recipientUid: peerUid,
-      text,
-      createdAt,
-      expiresAt,
-    };
+    const messageView = messageViewOf(rec);
 
     addNotification({
       recipientUid: peerUid,
@@ -919,13 +1313,49 @@ async function startServer() {
       senderAvatarUrl: me.avatarUrl,
       type: 'message',
       title: `Message from ${me.displayName}`,
-      body: 'Sent you a private message.',
+      body: imageUrl ? (text ? `Photo: ${text.slice(0, 80)}` : 'Sent you a photo.') : 'Sent you a private message.',
       targetTab: 'chats',
       targetId: me.uid,
     });
-    addAdminLog(me, 'message', `@${me.username} messaged @${peer.username}.`);
+    addAdminLog(me, 'message', `@${me.username} sent a ${imageUrl ? 'photo' : 'message'} to @${peer.username}.`);
     broadcast('message:created', messageView, (c) => c.uid === me.uid || c.uid === peerUid);
     res.json({ message: messageView });
+  });
+
+  app.post('/api/conversations/:peerUid/typing', requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.session!.uid;
+    const peerUid = req.params.peerUid;
+    const typing = Boolean(req.body?.typing);
+    broadcast(
+      'typing:updated',
+      { fromUid: uid, toUid: peerUid, typing },
+      (c) => c.uid === peerUid
+    );
+    res.json({ ok: true });
+  });
+
+  app.post('/api/conversations/:peerUid/read', requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.session!.uid;
+    const peerUid = req.params.peerUid;
+    const t = nowMs();
+    const readIds: string[] = [];
+    for (const msg of store.messages) {
+      if (msg.senderUid === peerUid && msg.recipientUid === uid && msg.status !== 'read') {
+        msg.status = 'read';
+        msg.deliveredAt = msg.deliveredAt || t;
+        msg.readAt = t;
+        readIds.push(msg.id);
+      }
+    }
+    if (readIds.length > 0) {
+      persistStore();
+      broadcast(
+        'message:receipt',
+        { peerUid: uid, messageIds: readIds, status: 'read', at: t },
+        (c) => c.uid === peerUid
+      );
+    }
+    res.json({ ok: true, readCount: readIds.length });
   });
 
   // 8. Instant Alerts
@@ -949,9 +1379,14 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 9. Private @simeonfitness Admin Monitor (strictly enforced server-side)
+  // 9. Private t.me/simeonfitness Admin Monitor (strictly enforced server-side)
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthedRequest, res: Response) => {
-    const members = Object.values(store.members).sort((a, b) => b.createdAt - a.createdAt);
+    const members = Object.values(store.members)
+      .map((m) => ({
+        ...m,
+        isOnline: isUserOnline(m.uid) || m.isOnline,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
     res.json({
       members,
       logs: store.adminLogs.slice(0, 120),
