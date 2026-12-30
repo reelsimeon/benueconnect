@@ -30,16 +30,35 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers.Authorization = `Bearer ${sessionToken}`;
   }
 
-  const res = await fetch(path, {
-    ...options,
-    credentials: 'include',
-    headers,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || 'Something went wrong.');
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+  if (options.signal) {
+    options.signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
-  return data as T;
+
+  try {
+    const res = await fetch(path, {
+      ...options,
+      signal: controller.signal,
+      credentials: 'include',
+      headers,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || 'Something went wrong.');
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Connection timed out. Please try again.');
+    }
+    if (err instanceof TypeError && typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('You appear to be offline. Check your connection and retry.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 export function fetchPublicAuthConfig(): Promise<{

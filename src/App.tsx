@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -11,18 +11,31 @@ import {
   X,
 } from 'lucide-react';
 import { APP_CONFIG, getInviteShareText } from './config/appConfig';
-import { AdminMonitorView } from './components/AdminMonitorView';
 import { Avatar } from './components/Avatar';
 import { AnimatedLaunchOverlay, BrandLogo } from './components/BrandLogo';
-import { ChatView } from './components/ChatView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExploreView } from './components/ExploreView';
-import { LiveMapView } from './components/LiveMapView';
-import { MemberProfileModal } from './components/MemberProfileModal';
 import { NotificationToast, type ToastAlert } from './components/NotificationToast';
-import { ProfileSettingsView } from './components/ProfileSettingsView';
-import { SparksView } from './components/SparksView';
 import { TelegramWelcomeScreen } from './components/TelegramWelcomeScreen';
+
+const AdminMonitorView = lazy(() =>
+  import('./components/AdminMonitorView').then((m) => ({ default: m.AdminMonitorView }))
+);
+const ChatView = lazy(() =>
+  import('./components/ChatView').then((m) => ({ default: m.ChatView }))
+);
+const LiveMapView = lazy(() =>
+  import('./components/LiveMapView').then((m) => ({ default: m.LiveMapView }))
+);
+const MemberProfileModal = lazy(() =>
+  import('./components/MemberProfileModal').then((m) => ({ default: m.MemberProfileModal }))
+);
+const ProfileSettingsView = lazy(() =>
+  import('./components/ProfileSettingsView').then((m) => ({ default: m.ProfileSettingsView }))
+);
+const SparksView = lazy(() =>
+  import('./components/SparksView').then((m) => ({ default: m.SparksView }))
+);
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useGeolocation } from './hooks/useGeolocation';
 import {
@@ -87,6 +100,8 @@ function AppShell() {
   const [liveAdminMember, setLiveAdminMember] = useState<MemberProfile | null>(null);
   const [liveAdminLog, setLiveAdminLog] = useState<AdminLogItem | null>(null);
   const typingClearTimersRef = useRef<Map<string, number>>(new Map());
+  const membersRef = useRef<MemberProfile[]>(members);
+  membersRef.current = members;
 
   const unreadAlertCount = useMemo(() => alerts.filter((a) => !a.read).length, [alerts]);
   const unreadChatCount = useMemo(
@@ -94,10 +109,16 @@ function AppShell() {
     [conversations]
   );
 
-  // Brief stylish animated logo launch screen (~1.2s, tap to skip anytime)
+  // Brief stylish animated logo launch screen (~900ms, tap to skip anytime)
   useEffect(() => {
-    const id = window.setTimeout(() => setShowLaunchSplash(false), 1250);
-    return () => window.clearTimeout(id);
+    const id = window.setTimeout(() => setShowLaunchSplash(false), 900);
+    return () => {
+      window.clearTimeout(id);
+      for (const timer of typingClearTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      typingClearTimersRef.current.clear();
+    };
   }, []);
 
   const pushToast = useCallback((alert: ToastAlert) => {
@@ -131,13 +152,13 @@ function AppShell() {
         setActiveTab(mappedTab);
       }
       if (mappedTab === 'chats' && detail.targetId) {
-        const peer = members.find((m) => m.uid === detail.targetId);
+        const peer = membersRef.current.find((m) => m.uid === detail.targetId);
         if (peer) setActiveChatPeer(peer);
       }
     };
     window.addEventListener('benue-connect-nav', handleNav);
     return () => window.removeEventListener('benue-connect-nav', handleNav);
-  }, [members]);
+  }, []);
 
   useEffect(() => {
     if (!isAdmin && activeTab === 'admin') {
@@ -681,71 +702,79 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'discover' && (
-            <LiveMapView
-              me={me}
-              members={members}
-              myCoords={geo.coords}
-              geoStatus={geo.status}
-              geoError={geo.errorMessage}
-              onRequestGeo={geo.requestNow}
-              onToggleShareLocation={() => void handleToggleShareLocation()}
-              onSelectMember={setSelectedMember}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="min-h-[280px] rounded-[28px] glass-card-subtle flex items-center justify-center">
+                <div className="w-7 h-7 rounded-full border-2 border-[#FF9B85]/30 border-t-[#FF9B85] animate-spin" />
+              </div>
+            }
+          >
+            {activeTab === 'discover' && (
+              <LiveMapView
+                me={me}
+                members={members}
+                myCoords={geo.coords}
+                geoStatus={geo.status}
+                geoError={geo.errorMessage}
+                onRequestGeo={geo.requestNow}
+                onToggleShareLocation={() => void handleToggleShareLocation()}
+                onSelectMember={setSelectedMember}
+              />
+            )}
 
-          {activeTab === 'chats' && (
-            <ChatView
-              me={me}
-              members={members}
-              conversations={conversations}
-              activePeer={activeChatPeer}
-              liveMessages={liveMessages}
-              typingByUid={typingByUid}
-              onSelectPeer={setActiveChatPeer}
-              onMessageSent={handleMessageSent}
-              onConversationRead={handleConversationRead}
-            />
-          )}
+            {activeTab === 'chats' && (
+              <ChatView
+                me={me}
+                members={members}
+                conversations={conversations}
+                activePeer={activeChatPeer}
+                liveMessages={liveMessages}
+                typingByUid={typingByUid}
+                onSelectPeer={setActiveChatPeer}
+                onMessageSent={handleMessageSent}
+                onConversationRead={handleConversationRead}
+              />
+            )}
 
-          {activeTab === 'sparks' && (
-            <SparksView
-              me={me}
-              members={members}
-              sparks={sparks}
-              likedByUids={likedByUids}
-              likedUids={likedUids}
-              onStartChat={handleStartChat}
-              onToggleLike={handleToggleLike}
-            />
-          )}
+            {activeTab === 'sparks' && (
+              <SparksView
+                me={me}
+                members={members}
+                sparks={sparks}
+                likedByUids={likedByUids}
+                likedUids={likedUids}
+                onStartChat={handleStartChat}
+                onToggleLike={handleToggleLike}
+              />
+            )}
 
-          {activeTab === 'profile' && (
-            <ProfileSettingsView
-              me={me}
-              isAdmin={isAdmin}
-              myCoords={geo.coords}
-              geoStatus={geo.status}
-              geoError={geo.errorMessage}
-              onProfileUpdated={(updated) => {
-                setMe(updated);
-                setMembers((prev) =>
-                  prev.map((m) => (m.uid === updated.uid ? { ...m, ...updated } : m))
-                );
-              }}
-              onRequestGeo={geo.requestNow}
-              onToggleShareLocation={handleToggleShareLocation}
-              onOpenAdmin={() => setActiveTab('admin')}
-              onSignOut={signOut}
-              onShowToast={(title, body) =>
-                pushToast({ id: `info_${Date.now()}`, title, body })
-              }
-            />
-          )}
+            {activeTab === 'profile' && (
+              <ProfileSettingsView
+                me={me}
+                isAdmin={isAdmin}
+                myCoords={geo.coords}
+                geoStatus={geo.status}
+                geoError={geo.errorMessage}
+                onProfileUpdated={(updated) => {
+                  setMe(updated);
+                  setMembers((prev) =>
+                    prev.map((m) => (m.uid === updated.uid ? { ...m, ...updated } : m))
+                  );
+                }}
+                onRequestGeo={geo.requestNow}
+                onToggleShareLocation={handleToggleShareLocation}
+                onOpenAdmin={() => setActiveTab('admin')}
+                onSignOut={signOut}
+                onShowToast={(title, body) =>
+                  pushToast({ id: `info_${Date.now()}`, title, body })
+                }
+              />
+            )}
 
-          {activeTab === 'admin' && isAdmin && (
-            <AdminMonitorView liveMember={liveAdminMember} liveLog={liveAdminLog} />
-          )}
+            {activeTab === 'admin' && isAdmin && (
+              <AdminMonitorView liveMember={liveAdminMember} liveLog={liveAdminLog} />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -781,16 +810,18 @@ function AppShell() {
       </nav>
 
       {selectedMember && (
-        <MemberProfileModal
-          member={selectedMember}
-          me={me}
-          myCoords={geo.coords}
-          liked={likedUids.includes(selectedMember.uid)}
-          onClose={() => setSelectedMember(null)}
-          onToggleLike={handleToggleLike}
-          onStartChat={handleStartChat}
-          onSendSpark={handleSendSpark}
-        />
+        <Suspense fallback={null}>
+          <MemberProfileModal
+            member={selectedMember}
+            me={me}
+            myCoords={geo.coords}
+            liked={likedUids.includes(selectedMember.uid)}
+            onClose={() => setSelectedMember(null)}
+            onToggleLike={handleToggleLike}
+            onStartChat={handleStartChat}
+            onSendSpark={handleSendSpark}
+          />
+        </Suspense>
       )}
 
       {showAlertsDrawer && (

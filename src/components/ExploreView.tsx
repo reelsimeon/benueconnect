@@ -122,6 +122,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   useEffect(() => {
     if (paused) return;
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setSlideIndex((prev) => (prev + 1) % SLIDES.length);
     }, 5800);
     return () => window.clearInterval(timer);

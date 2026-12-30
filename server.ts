@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -247,7 +248,11 @@ function loadStore(): void {
   }
 }
 
-function persistStore(): void {
+let persistTimer: NodeJS.Timeout | null = null;
+let persistInFlight = false;
+let persistQueued = false;
+
+function writeStoreSync(): void {
   try {
     ensureDirs();
     const safeTarget = path.resolve(DB_PATH);
@@ -258,6 +263,51 @@ function persistStore(): void {
   } catch (err) {
     console.warn('Persist warning:', err);
   }
+}
+
+async function flushStoreAsync(): Promise<void> {
+  if (persistInFlight) {
+    persistQueued = true;
+    return;
+  }
+  persistInFlight = true;
+  try {
+    ensureDirs();
+    const safeTarget = path.resolve(DB_PATH);
+    if (!safeTarget.startsWith(DATA_DIR + path.sep)) return;
+    const tmp = path.resolve(DATA_DIR, '.benue-connect.tmp');
+    const serialized = JSON.stringify(store);
+    await fs.promises.writeFile(tmp, serialized, 'utf8');
+    await fs.promises.rename(tmp, safeTarget);
+  } catch (err) {
+    console.warn('Persist warning:', err);
+  } finally {
+    persistInFlight = false;
+    if (persistQueued) {
+      persistQueued = false;
+      void flushStoreAsync();
+    }
+  }
+}
+
+function persistStore(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void flushStoreAsync();
+  }, 100);
+}
+
+// Flush pending writes cleanly on shutdown
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(sig, () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+      writeStoreSync();
+    }
+    process.exit(0);
+  });
 }
 
 function removeExpiredUploadFile(imageUrl?: string): void {
@@ -860,9 +910,56 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
 
-  // Higher limit strictly for validated photo upload route
-  app.post('/api/upload', express.json({ limit: '4mb' }), requireAuth, (req: AuthedRequest, res: Response) => {
+  // Global lightweight security & performance headers
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Built-in gzip compression for API JSON responses (skips SSE & binary uploads)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/api/stream' || req.path.startsWith('/api/uploads/')) {
+      next();
+      return;
+    }
+    const accept = String(req.headers['accept-encoding'] || '');
+    if (!accept.includes('gzip')) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      const json = JSON.stringify(body);
+      if (json.length < 1024 || res.headersSent) {
+        return origJson(body);
+      }
+      const compressed = zlib.gzipSync(Buffer.from(json, 'utf8'));
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.send(compressed);
+    };
+    next();
+  });
+
+  // Fast health & readiness probe (no secrets or PII)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    const members = Object.values(store.members);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      uptimeSec: Math.round(process.uptime()),
+      members: members.length,
+      onlineNow: members.filter((m) => isUserOnline(m.uid) || m.isOnline).length,
+    });
+  });
+
+  // Higher limit strictly for validated photo upload route (non-blocking async write)
+  app.post('/api/upload', express.json({ limit: '4mb' }), requireAuth, async (req: AuthedRequest, res: Response) => {
     const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
     const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
     if (!match) {
@@ -889,8 +986,12 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid upload path.' });
       return;
     }
-    fs.writeFileSync(fullPath, buffer);
-    res.json({ url: `/api/uploads/${filename}` });
+    try {
+      await fs.promises.writeFile(fullPath, buffer);
+      res.json({ url: `/api/uploads/${filename}` });
+    } catch {
+      res.status(500).json({ error: 'Could not save photo right now. Please retry.' });
+    }
   });
 
   app.use(express.json({ limit: '512kb' }));
@@ -914,7 +1015,7 @@ async function startServer() {
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
     res.sendFile(fullPath);
   });
 
@@ -1224,8 +1325,9 @@ async function startServer() {
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     const uid = session.uid;
@@ -1696,6 +1798,11 @@ async function startServer() {
     });
   });
 
+  // Unknown API routes return clean JSON 404 instead of HTML
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint not found.' });
+  });
+
   // Mount Vite middleware in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -1723,8 +1830,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('manifest.json') ||
+            filePath.endsWith('firebase-messaging-sw.js')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

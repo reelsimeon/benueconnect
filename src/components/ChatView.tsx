@@ -123,6 +123,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setThreadMessages((prev) => {
       let updated = [...prev];
       let changed = false;
+      let appended = false;
       for (const incoming of liveMessages) {
         const belongsHere =
           (incoming.senderUid === me.uid && incoming.recipientUid === activePeer.uid) ||
@@ -141,6 +142,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         } else {
           updated.push(incoming);
           changed = true;
+          appended = true;
           if (incoming.senderUid === activePeer.uid) {
             void markConversationReadApi(activePeer.uid).then(() => {
               onConversationRead(activePeer.uid);
@@ -149,12 +151,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }
       }
       if (changed) {
-        setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+        if (appended) {
+          setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+        }
         return updated;
       }
       return prev;
     });
   }, [liveMessages, activePeer?.uid, me.uid]);
+
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) {
+        window.clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
+    };
+  }, [activePeer?.uid]);
 
   const stopTypingSoon = (peerUid: string) => {
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
