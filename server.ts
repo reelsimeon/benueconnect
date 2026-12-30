@@ -4,7 +4,6 @@ import path from 'path';
 import zlib from 'zlib';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
 
 dotenv.config();
 
@@ -1805,6 +1804,7 @@ async function startServer() {
 
   // Mount Vite middleware in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',

@@ -43,6 +43,7 @@ export const TelegramWelcomeScreen: React.FC<TelegramWelcomeScreenProps> = ({
 }) => {
   const widgetContainerRef = useRef<HTMLDivElement | null>(null);
   const [authTab, setAuthTab] = useState<'telegram' | 'phone'>('telegram');
+  const [showBrowserWidget, setShowBrowserWidget] = useState(false);
   const [phoneMode, setPhoneMode] = useState<'login' | 'register'>('login');
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
@@ -52,12 +53,21 @@ export const TelegramWelcomeScreen: React.FC<TelegramWelcomeScreenProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
   const openTelegramUrl = botUsername
     ? `https://t.me/${botUsername}`
     : APP_CONFIG.adminTelegramUrl;
 
   useEffect(() => {
-    if (authTab !== 'telegram' || !botUsername || !telegramBotReady || !widgetContainerRef.current) {
+    if (
+      authTab !== 'telegram' ||
+      !showBrowserWidget ||
+      !botUsername ||
+      !telegramBotReady ||
+      !widgetContainerRef.current
+    ) {
       return;
     }
 
@@ -87,7 +97,7 @@ export const TelegramWelcomeScreen: React.FC<TelegramWelcomeScreenProps> = ({
       delete window.onBenueTelegramAuth;
       container.innerHTML = '';
     };
-  }, [authTab, botUsername, telegramBotReady, onWidgetAuth]);
+  }, [authTab, showBrowserWidget, botUsername, telegramBotReady, onWidgetAuth]);
 
   const handlePhoneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -267,15 +277,6 @@ export const TelegramWelcomeScreen: React.FC<TelegramWelcomeScreenProps> = ({
 
           {authTab === 'telegram' ? (
             <div className="w-full">
-              {botUsername && telegramBotReady && (
-                <div className="mt-5 flex flex-col items-center gap-2">
-                  <div ref={widgetContainerRef} className="min-h-[42px] flex items-center justify-center" />
-                  {signingIn && (
-                    <p className="text-xs text-purple-100/75">Syncing your Telegram profile...</p>
-                  )}
-                </div>
-              )}
-
               <a
                 href={openTelegramUrl}
                 target="_blank"
@@ -285,6 +286,56 @@ export const TelegramWelcomeScreen: React.FC<TelegramWelcomeScreenProps> = ({
                 {botUsername ? 'Open in Telegram' : 'Continue via Telegram'}
                 <ExternalLink className="w-4 h-4" />
               </a>
+
+              <p className="mt-2.5 text-[11px] text-purple-200/65 leading-relaxed">
+                Opens directly in Telegram and signs you in automatically. No Telegram app? Use{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('phone');
+                    setFormError(null);
+                  }}
+                  className="text-[#FF9B85] font-semibold underline underline-offset-2 cursor-pointer"
+                >
+                  Phone &amp; Password
+                </button>{' '}
+                instead.
+              </p>
+
+              {botUsername && telegramBotReady && (
+                <div className="mt-3 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setShowBrowserWidget((prev) => !prev)}
+                    className="text-[11px] font-semibold text-purple-200/70 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {showBrowserWidget
+                      ? 'Hide browser login widget'
+                      : 'Sign in with Telegram browser widget'}
+                  </button>
+
+                  {showBrowserWidget && (
+                    <div className="mt-3 flex flex-col items-center gap-2">
+                      <div
+                        ref={widgetContainerRef}
+                        className="min-h-[42px] flex items-center justify-center"
+                      />
+                      {signingIn && (
+                        <p className="text-xs text-purple-100/75">
+                          Syncing your Telegram profile...
+                        </p>
+                      )}
+                      {currentHost && (
+                        <p className="text-[10px] text-purple-200/50 leading-relaxed max-w-xs">
+                          If Telegram asks to verify this domain, link{' '}
+                          <span className="font-mono-data text-purple-100/80">{currentHost}</span>{' '}
+                          with <span className="font-mono-data">/setdomain</span> in @BotFather.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <form onSubmit={handlePhoneSubmit} className="mt-4 w-full text-left space-y-3">
