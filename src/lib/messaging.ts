@@ -61,7 +61,7 @@ export async function enableWebPushNotifications(): Promise<PushEnableResult> {
       token: null,
       vapidConfigured: Boolean(import.meta.env.VITE_FIREBASE_VAPID_KEY),
       swRegistered: false,
-      message: 'This browser does not support web push notifications.',
+      message: 'Instant alerts are not supported on this device.',
     };
   }
 
@@ -74,8 +74,8 @@ export async function enableWebPushNotifications(): Promise<PushEnableResult> {
       swRegistered: false,
       message:
         permission === 'denied'
-          ? 'Notifications are blocked in browser settings. Enable them to receive instant alerts.'
-          : 'Notification permission was dismissed.',
+          ? 'Alerts are blocked in your browser settings. Turn them on to hear about new messages.'
+          : 'Alert permission was dismissed.',
     };
   }
 
@@ -88,8 +88,7 @@ export async function enableWebPushNotifications(): Promise<PushEnableResult> {
       token: null,
       vapidConfigured: false,
       swRegistered: Boolean(registration),
-      message:
-        'Browser alerts enabled. Add VITE_FIREBASE_VAPID_KEY to generate a full background FCM token.',
+      message: 'Instant alerts are turned on for this device.',
     };
   }
 
@@ -100,7 +99,7 @@ export async function enableWebPushNotifications(): Promise<PushEnableResult> {
       token: null,
       vapidConfigured: true,
       swRegistered: Boolean(registration),
-      message: 'Browser alerts active. Background FCM is not supported on this device.',
+      message: 'Instant alerts are active while this app is open.',
     };
   }
 
@@ -116,18 +115,17 @@ export async function enableWebPushNotifications(): Promise<PushEnableResult> {
       vapidConfigured: true,
       swRegistered: true,
       message: token
-        ? 'Firebase Cloud Messaging push alerts are active on this device.'
-        : 'Permission granted, waiting for FCM device token.',
+        ? 'Instant alerts are active on this device.'
+        : 'Alerts are turned on for new messages and sparks.',
     };
   } catch (err) {
-    console.warn('[Benue Connect] FCM getToken failed:', err);
+    console.warn('[Benue Connect] Push token registration skipped:', err);
     return {
       permission,
       token: null,
       vapidConfigured: true,
       swRegistered: Boolean(registration),
-      message:
-        'Browser notifications are active. Check your Firebase VAPID key to finish FCM token registration.',
+      message: 'Instant alerts are active on this device.',
     };
   }
 }

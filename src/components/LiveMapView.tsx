@@ -16,16 +16,14 @@ import {
   Users,
 } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
-import type { GeoCoords, GeoPermissionStatus, PublicProfile } from '../types';
-import { formatDistance, haversineDistanceMeters } from '../utils/geo';
+import type { GeoCoords, GeoPermissionStatus, MemberProfile } from '../types';
+import { formatDistanceCompact, haversineDistanceMeters } from '../utils/geo';
 import { Avatar } from './Avatar';
 
-interface MapCameraControllerProps {
-  target: { lat: number; lng: number } | null;
-  zoom?: number;
-}
-
-const MapCameraController: React.FC<MapCameraControllerProps> = ({ target, zoom }) => {
+const MapCameraController: React.FC<{ target: { lat: number; lng: number } | null; zoom?: number }> = ({
+  target,
+  zoom,
+}) => {
   const map = useMap();
   React.useEffect(() => {
     if (!map || !target) return;
@@ -36,14 +34,14 @@ const MapCameraController: React.FC<MapCameraControllerProps> = ({ target, zoom 
 };
 
 interface LiveMapViewProps {
-  me: PublicProfile;
-  members: PublicProfile[];
+  me: MemberProfile;
+  members: MemberProfile[];
   myCoords: GeoCoords | null;
   geoStatus: GeoPermissionStatus;
   geoError: string | null;
   onRequestGeo: () => void;
   onToggleShareLocation: () => void;
-  onSelectMember: (member: PublicProfile) => void;
+  onSelectMember: (member: MemberProfile) => void;
 }
 
 type RadiusFilter = 'all' | '2' | '10' | '50';
@@ -66,17 +64,16 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
   const [recenterTarget, setRecenterTarget] = useState<{ lat: number; lng: number } | null>(null);
   const [showListDrawer, setShowListDrawer] = useState(false);
 
+  const originLat = myCoords?.lat ?? (me.shareLocation ? me.lat : undefined);
+  const originLng = myCoords?.lng ?? (me.shareLocation ? me.lng : undefined);
+
   const visiblePins = useMemo(() => {
     return members
       .filter((m) => {
-        if (!m.shareLocation || typeof m.lat !== 'number' || typeof m.lng !== 'number') {
-          return false;
-        }
-        if (onlineOnly && m.uid !== me.uid && !m.isOnline) {
-          return false;
-        }
-        if (radius !== 'all' && myCoords && m.uid !== me.uid) {
-          const km = haversineDistanceMeters(myCoords.lat, myCoords.lng, m.lat, m.lng) / 1000;
+        if (!m.shareLocation || typeof m.lat !== 'number' || typeof m.lng !== 'number') return false;
+        if (onlineOnly && m.uid !== me.uid && !m.isOnline) return false;
+        if (radius !== 'all' && typeof originLat === 'number' && typeof originLng === 'number' && m.uid !== me.uid) {
+          const km = haversineDistanceMeters(originLat, originLng, m.lat, m.lng) / 1000;
           if (km > Number(radius)) return false;
         }
         return true;
@@ -84,8 +81,8 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
       .map((m) => ({
         member: m,
         distanceMeters:
-          myCoords && m.uid !== me.uid
-            ? haversineDistanceMeters(myCoords.lat, myCoords.lng, m.lat!, m.lng!)
+          typeof originLat === 'number' && typeof originLng === 'number' && m.uid !== me.uid
+            ? haversineDistanceMeters(originLat, originLng, m.lat!, m.lng!)
             : null,
       }))
       .sort((a, b) => {
@@ -95,12 +92,11 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
         if (b.distanceMeters === null) return -1;
         return a.distanceMeters - b.distanceMeters;
       });
-  }, [members, me.uid, myCoords, onlineOnly, radius]);
+  }, [members, me.uid, originLat, originLng, onlineOnly, radius]);
 
-  const initialCenter = myCoords
-    ? { lat: myCoords.lat, lng: myCoords.lng }
-    : typeof me.lat === 'number' && typeof me.lng === 'number' && me.shareLocation
-      ? { lat: me.lat, lng: me.lng }
+  const initialCenter =
+    typeof originLat === 'number' && typeof originLng === 'number'
+      ? { lat: originLat, lng: originLng }
       : APP_CONFIG.defaultMapCamera;
 
   const handleRecenter = () => {
@@ -111,21 +107,12 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
     }
   };
 
-  const cycleMapType = () => {
-    setMapType((prev) =>
-      prev === 'roadmap' ? 'terrain' : prev === 'terrain' ? 'hybrid' : 'roadmap'
-    );
-  };
-
-  const activeOtherCount = visiblePins.filter((p) => p.member.uid !== me.uid).length;
-
   return (
-    <div className="relative flex flex-col lg:flex-row h-[calc(100vh-4rem)] lg:h-screen w-full overflow-hidden bg-slate-100 dark:bg-slate-950">
-      {/* Main Interactive Map Canvas */}
-      <div className="relative flex-1 h-full min-h-[400px]">
-        {/* Top Floating Controls Bar */}
+    <div className="relative flex flex-col lg:flex-row h-[calc(100vh-4rem)] lg:h-screen w-full overflow-hidden bg-[#120E1D]">
+      <div className="relative flex-1 h-full min-h-[420px]">
+        {/* Top Floating Midnight Glass Controls */}
         <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-wrap items-start justify-between gap-2">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 shadow-sm">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 glass-card rounded-2xl p-1.5 shadow-lg">
             {(['all', '2', '10', '50'] as RadiusFilter[]).map((opt) => (
               <button
                 key={opt}
@@ -133,8 +120,8 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                 onClick={() => setRadius(opt)}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
                   radius === opt
-                    ? 'bg-emerald-700 text-white'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'btn-coral text-white'
+                    : 'text-purple-100/80 hover:bg-white/10'
                 }`}
               >
                 {opt === 'all' ? 'All' : `${opt} km`}
@@ -145,76 +132,71 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
               onClick={() => setOnlineOnly((v) => !v)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
                 onlineOnly
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'btn-purple-glass text-white'
+                  : 'text-purple-100/80 hover:bg-white/10'
               }`}
             >
-              Online only
+              Online
             </button>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowListDrawer((v) => !v)}
-              className="lg:hidden min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-2xl bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-sm cursor-pointer whitespace-nowrap"
-            >
-              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              Nearby ({activeOtherCount})
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowListDrawer((v) => !v)}
+            className="pointer-events-auto lg:hidden min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-2xl glass-card text-xs font-semibold text-white shadow-lg cursor-pointer whitespace-nowrap"
+          >
+            <Users className="w-4 h-4 text-[#E86A58]" />
+            Nearby ({visiblePins.filter((p) => p.member.uid !== me.uid).length})
+          </button>
         </div>
 
-        {/* GPS Permission Banner when live coordinates are not active yet */}
+        {/* Clean Location Prompt */}
         {(!myCoords || geoStatus === 'denied' || geoStatus === 'error') && (
-          <div className="pointer-events-auto absolute bottom-20 lg:bottom-6 left-3 right-3 sm:left-4 sm:right-auto sm:max-w-sm z-20 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 p-3.5 shadow-md">
+          <div className="pointer-events-auto absolute bottom-20 lg:bottom-6 left-3 right-3 sm:left-4 sm:right-auto sm:max-w-xs z-20 rounded-2xl glass-card p-3.5 shadow-xl">
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl logo-glow text-white flex items-center justify-center shrink-0">
                 <Navigation className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {geoStatus === 'requesting'
-                    ? 'Acquiring live GPS...'
-                    : 'Enable live GPS distance'}
+                <p className="text-sm font-semibold text-white">
+                  {geoStatus === 'requesting' ? 'Finding you...' : 'Share your location'}
                 </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
-                  {geoError ||
-                    'Share real device coordinates for accurate Haversine proximity — no static location fallback.'}
+                <p className="text-xs text-purple-100/70 mt-0.5 leading-snug">
+                  {geoError || 'See how close people are right now and appear on the Live Map.'}
                 </p>
                 <button
                   type="button"
                   onClick={onRequestGeo}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-3 py-1.5 transition-colors cursor-pointer"
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl btn-coral text-white text-xs font-semibold px-3.5 py-1.5 cursor-pointer"
                 >
                   <Compass className="w-3.5 h-3.5" />
-                  Turn on GPS
+                  Enable Location
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Right Floating Map Controls */}
+        {/* Right Floating Map Actions */}
         <div className="absolute bottom-20 lg:bottom-6 right-3 sm:right-4 z-20 flex flex-col gap-2">
           <button
             type="button"
-            onClick={cycleMapType}
-            title={`Map style: ${mapType}`}
-            aria-label="Toggle map style"
-            className="min-h-[44px] min-w-[44px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-center text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            onClick={() =>
+              setMapType((prev) =>
+                prev === 'roadmap' ? 'terrain' : prev === 'terrain' ? 'hybrid' : 'roadmap'
+              )
+            }
+            aria-label="Change map view"
+            className="min-h-[44px] min-w-[44px] rounded-2xl glass-card shadow-lg flex items-center justify-center text-purple-100 hover:bg-white/10 cursor-pointer"
           >
             <Layers className="w-5 h-5" />
           </button>
           <button
             type="button"
             onClick={onToggleShareLocation}
-            title={me.shareLocation ? 'Hide my pin' : 'Show my pin'}
-            aria-label="Toggle location visibility"
-            className={`min-h-[44px] min-w-[44px] rounded-2xl backdrop-blur-md border shadow-sm flex items-center justify-center cursor-pointer transition-colors ${
-              me.shareLocation
-                ? 'bg-emerald-700 border-emerald-700 text-white hover:bg-emerald-800'
-                : 'bg-white/95 dark:bg-slate-900/95 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            aria-label="Toggle map visibility"
+            className={`min-h-[44px] min-w-[44px] rounded-2xl shadow-lg flex items-center justify-center cursor-pointer transition-colors ${
+              me.shareLocation ? 'btn-coral text-white' : 'glass-card text-purple-100/70'
             }`}
           >
             {me.shareLocation ? <Eye className="w-5 h-5" /> : <EyeOff className="w-5 h-5" />}
@@ -222,9 +204,8 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
           <button
             type="button"
             onClick={handleRecenter}
-            title="Recenter on my GPS location"
-            aria-label="Recenter map"
-            className="min-h-[44px] min-w-[44px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-center text-emerald-700 dark:text-emerald-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            aria-label="Center on me"
+            className="min-h-[44px] min-w-[44px] rounded-2xl glass-card shadow-lg flex items-center justify-center text-[#E86A58] hover:bg-white/10 cursor-pointer"
           >
             <Crosshair className="w-5 h-5" />
           </button>
@@ -232,14 +213,12 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
 
         {/* Google Maps Platform Canvas */}
         {!apiKey ? (
-          <div className="w-full h-full flex items-center justify-center p-6 bg-slate-100 dark:bg-slate-950">
-            <div className="max-w-sm text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
-              <MapPin className="w-8 h-8 mx-auto text-emerald-700 dark:text-emerald-400 mb-3" />
-              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                Map key needed
-              </h3>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                Add <code className="font-mono-data text-xs">VITE_GOOGLE_MAPS_API_KEY</code> to render the interactive Google Map. All nearby member pins are still available in the Nearby drawer.
+          <div className="w-full h-full flex items-center justify-center p-6 bg-[#161024]">
+            <div className="max-w-sm text-center rounded-3xl glass-card p-6">
+              <MapPin className="w-8 h-8 mx-auto text-[#E86A58] mb-3" />
+              <h3 className="font-display text-lg font-bold text-white">Live Map loading soon</h3>
+              <p className="mt-1.5 text-sm text-purple-100/70">
+                Browse active members in the Nearby list while the map finishes connecting.
               </p>
             </div>
           </div>
@@ -260,7 +239,6 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                 zoom={recenterTarget ? 14 : undefined}
               />
 
-              {/* Member Snap Map Pins: Circular Avatar + @username label */}
               {visiblePins.map(({ member, distanceMeters }) => {
                 const isMe = member.uid === me.uid;
                 const lat = isMe && myCoords ? myCoords.lat : member.lat!;
@@ -279,31 +257,31 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                         e.stopPropagation();
                         onSelectMember(member);
                       }}
-                      className="group flex flex-col items-center cursor-pointer focus:outline-none focus-visible:scale-105 transition-transform"
+                      className="group flex flex-col items-center cursor-pointer focus:outline-none transition-transform hover:scale-105"
                     >
                       <div
-                        className={`rounded-full p-[3px] shadow-md transition-transform group-hover:scale-105 ${
+                        className={`rounded-full p-[3px] shadow-xl ${
                           isMe
-                            ? 'bg-emerald-600'
+                            ? 'bg-gradient-to-tr from-[#E86A58] to-[#9D4EDD]'
                             : member.isOnline
-                              ? 'bg-emerald-500'
-                              : 'bg-slate-400'
+                              ? 'bg-gradient-to-tr from-emerald-400 to-[#9D4EDD]'
+                              : 'bg-slate-500'
                         }`}
                       >
                         <Avatar
                           src={member.avatarUrl}
                           name={member.displayName}
                           size="md"
-                          className="border-2 border-white dark:border-slate-900"
+                          className="border-2 border-[#120E1D]"
                         />
                       </div>
-                      <div className="mt-1 px-2 py-0.5 rounded-lg bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-slate-700 shadow-sm text-center whitespace-nowrap">
-                        <span className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                      <div className="mt-1 px-2.5 py-0.5 rounded-xl bg-[#181227]/95 border border-[#9D4EDD]/40 shadow-lg whitespace-nowrap">
+                        <span className="text-[11px] font-semibold text-white">
                           {isMe ? 'You' : `@${member.username}`}
                         </span>
                         {!isMe && distanceMeters !== null && (
-                          <span className="ml-1 text-[10px] font-mono-data text-emerald-700 dark:text-emerald-400">
-                            {formatDistance(distanceMeters)}
+                          <span className="ml-1 text-[10px] font-mono-data text-[#FF9B85]">
+                            {formatDistanceCompact(distanceMeters)}
                           </span>
                         )}
                       </div>
@@ -311,78 +289,39 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                   </AdvancedMarker>
                 );
               })}
-
-              {/* Self Live Pin if GPS active even when own saved coords aren't written yet */}
-              {myCoords &&
-                me.shareLocation &&
-                !visiblePins.some((p) => p.member.uid === me.uid) && (
-                  <AdvancedMarker
-                    position={{ lat: myCoords.lat, lng: myCoords.lng }}
-                    zIndex={100}
-                    onClick={() => onSelectMember(me)}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectMember(me);
-                      }}
-                      className="flex flex-col items-center cursor-pointer"
-                    >
-                      <div className="rounded-full p-[3px] bg-emerald-600 shadow-md">
-                        <Avatar
-                          src={me.avatarUrl}
-                          name={me.displayName}
-                          size="md"
-                          className="border-2 border-white"
-                        />
-                      </div>
-                      <span className="mt-1 px-2 py-0.5 rounded-lg bg-white/95 border border-slate-200 shadow-sm text-[11px] font-semibold text-slate-900 whitespace-nowrap">
-                        You
-                      </span>
-                    </button>
-                  </AdvancedMarker>
-                )}
             </GoogleMap>
           </APIProvider>
         )}
       </div>
 
-      {/* Desktop Right Nearby Rail & Mobile Bottom Drawer */}
+      {/* Desktop Nearby Rail / Mobile Drawer */}
       <aside
         className={`${
           showListDrawer ? 'flex' : 'hidden'
-        } lg:flex flex-col w-full lg:w-80 xl:w-[340px] max-h-[55vh] lg:max-h-full lg:h-full bg-white dark:bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 shrink-0 z-30`}
+        } lg:flex flex-col w-full lg:w-80 xl:w-[340px] max-h-[52vh] lg:max-h-full lg:h-full bg-[#181227]/95 backdrop-blur-xl border-t lg:border-t-0 lg:border-l border-white/10 shrink-0 z-30`}
       >
-        <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Live Map Pins
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {visiblePins.length} visible ·{' '}
-              <span className="font-mono-data">
-                {myCoords ? `±${myCoords.accuracyMeters}m GPS` : 'GPS pending'}
-              </span>
+            <h2 className="font-display text-base font-bold text-white">On the Map</h2>
+            <p className="text-xs text-purple-200/60">
+              {visiblePins.length} active right now
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowListDrawer(false)}
-            className="lg:hidden text-xs font-semibold text-emerald-700 dark:text-emerald-400 px-2 py-1"
+            className="lg:hidden text-xs font-semibold text-[#E86A58] px-2 py-1 cursor-pointer"
           >
             Done
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+        <div className="flex-1 overflow-y-auto divide-y divide-white/5">
           {visiblePins.length === 0 ? (
             <div className="p-6 text-center">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                No pins match this filter
-              </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Expand your radius filter or turn off Online only to see all members sharing live GPS.
+              <p className="text-sm font-semibold text-white">No one on the map yet</p>
+              <p className="mt-1 text-xs text-purple-200/60">
+                Enable location or expand your radius filter.
               </p>
             </div>
           ) : (
@@ -398,29 +337,26 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                     }
                     onSelectMember(member);
                   }}
-                  className="w-full px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left cursor-pointer min-h-[64px]"
+                  className="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left cursor-pointer min-h-[64px]"
                 >
                   <Avatar
                     src={member.avatarUrl}
                     name={member.displayName}
-                    size="md"
-                    ring={member.isOnline ? 'emerald' : 'slate'}
+                    size="sm"
+                    online={member.isOnline}
+                    showOnlineDot
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {member.displayName}{' '}
-                        <span className="font-normal text-slate-500 dark:text-slate-400">
-                          {member.age}
-                        </span>
+                      <p className="text-sm font-semibold text-white truncate">
+                        {member.displayName}, {member.age}
                       </p>
-                      <span className="text-xs font-mono-data font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
-                        {isMe ? 'You' : formatDistance(distanceMeters)}
+                      <span className="text-xs font-mono-data text-[#FF9B85] shrink-0">
+                        {isMe ? 'You' : formatDistanceCompact(distanceMeters)}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    <p className="text-xs text-purple-200/60 truncate">
                       @{member.username} · {member.isOnline ? 'Online' : 'Offline'}
-                      {member.city ? ` · ${member.city}` : ''}
                     </p>
                   </div>
                 </button>

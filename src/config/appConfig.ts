@@ -1,16 +1,12 @@
 export const APP_CONFIG = {
   name: 'Benue Connect',
   shortName: 'BenueConnect',
-  tagline: 'Live social map, verified members, and 30-day encrypted chat.',
+  tagline: 'Discover verified adults near you right now.',
   adminUsername: 'simeonfitness',
   adminEmail: 'aondoaversimeon2@gmail.com',
   minAge: 18,
   maxAge: 120,
   messageRetentionDays: 30,
-  /**
-   * Default initial camera viewport over Benue State (Makurdi) ONLY when a user
-   * has not yet shared GPS coordinates. Never saved or shown as a user's location.
-   */
   defaultMapCamera: { lat: 7.7337, lng: 8.5214 },
   defaultMapZoom: 12,
   attributionId: 'gmp_mcp_codeassist_v1_aistudio',
@@ -22,16 +18,16 @@ export const APP_CONFIG = {
   interestsCatalog: [
     'Fitness',
     'Music',
-    'Tech',
+    'Nightlife',
     'Travel',
-    'Food',
-    'Photography',
+    'Foodie',
+    'Movies',
     'Sports',
-    'Entrepreneurship',
-    'Outdoors',
-    'Cinema',
-    'Community',
+    'Photography',
     'Coffee',
+    'Fashion',
+    'Late-Night Talks',
+    'Outdoors',
   ],
 } as const;
 
@@ -44,5 +40,5 @@ export function getInviteShareText(username?: string): string {
   const url = getInviteUrl(username);
   return username
     ? `Join me on ${APP_CONFIG.name} (@${username}): ${url}`
-    : `Join ${APP_CONFIG.name} — real-time local map and encrypted messaging: ${url}`;
+    : `Join me on ${APP_CONFIG.name} and meet people nearby: ${url}`;
 }

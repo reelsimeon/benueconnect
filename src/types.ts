@@ -1,170 +1,95 @@
-import type { Timestamp } from 'firebase/firestore';
+export type NavTab = 'explore' | 'discover' | 'chats' | 'sparks' | 'profile' | 'admin';
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-export type NavTab = 'map' | 'search' | 'matches' | 'chat' | 'profile' | 'admin';
-
-export interface PublicProfile {
+export interface MemberProfile {
   uid: string;
   username: string;
   usernameLower: string;
   displayName: string;
   age: number;
-  bio?: string;
-  avatarUrl?: string;
-  city?: string;
-  interests?: string[];
+  bio: string;
+  avatarUrl: string;
+  city: string;
+  interests: string[];
+  verified: boolean;
+  verifiedVia: string;
   isOnline: boolean;
   shareLocation: boolean;
   lat?: number;
   lng?: number;
   accuracyMeters?: number;
-  publicKeyJwk?: string;
-  locationUpdatedAt?: Timestamp | null;
-  lastSeenAt?: Timestamp | null;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  notificationsEnabled?: boolean;
+  notificationSound?: boolean;
+  lastSeenAt: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
-export interface UserPrivate {
-  uid: string;
-  email: string;
-  fcmToken?: string;
-  notificationsEnabled: boolean;
-  notificationSound: boolean;
-  privateKeyJwk?: string;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface AdminMemberDoc {
-  uid: string;
-  username: string;
-  displayName: string;
-  email: string;
-  age: number;
-  city?: string;
-  isOnline: boolean;
-  shareLocation: boolean;
-  lat?: number;
-  lng?: number;
-  notificationsEnabled: boolean;
-  lastSeenAt?: Timestamp | null;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export type AdminEventType =
-  | 'signup'
-  | 'login'
-  | 'profile_update'
-  | 'location_shared'
-  | 'match_request'
-  | 'match_accepted'
-  | 'message_sent'
-  | 'notification_enabled';
-
-export interface AdminLogDoc {
-  id: string;
-  actorUid: string;
-  actorUsername: string;
-  eventType: AdminEventType;
-  summary: string;
-  createdAt?: Timestamp | null;
-}
-
-export type MatchStatus = 'pending' | 'accepted' | 'declined';
-
-export interface MatchRequest {
+export interface SparkItem {
   id: string;
   fromUid: string;
   toUid: string;
   fromUsername: string;
-  toUsername: string;
   fromDisplayName: string;
-  toDisplayName: string;
-  fromAvatarUrl?: string;
-  toAvatarUrl?: string;
+  fromAvatarUrl: string;
   fromAge: number;
-  toAge: number;
-  note?: string;
-  status: MatchStatus;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  toUsername: string;
+  toDisplayName: string;
+  note: string;
+  createdAt: number;
 }
 
-export interface Conversation {
-  id: string;
-  participantA: string;
-  participantB: string;
-  participantAUsername: string;
-  participantBUsername: string;
-  lastMessageHint: string;
-  lastMessageSenderUid?: string;
-  lastMessageAt?: Timestamp | null;
-  expiresAt?: Timestamp | null;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+export interface ConversationSummary {
+  peerUid: string;
+  lastMessageAt: number;
+  lastText: string;
+  expiresAt: number;
 }
 
-export interface ChatMessageDoc {
+export interface ChatMessageItem {
   id: string;
   senderUid: string;
   recipientUid: string;
-  ciphertext: string;
-  iv: string;
-  algorithm: 'ECDH-P256-AES-256-GCM';
-  senderPublicKeyJwk?: string;
-  createdAt?: Timestamp | null;
-  expiresAt?: Timestamp | null;
+  text: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
-export interface DecryptedMessage extends ChatMessageDoc {
-  plaintext: string;
-  decryptionError?: boolean;
-}
-
-export type PushNotificationType = 'message' | 'match_request' | 'match_accepted';
-
-export interface PushNotificationDoc {
+export interface AlertItem {
   id: string;
   recipientUid: string;
   senderUid: string;
   senderUsername: string;
   senderDisplayName: string;
-  senderAvatarUrl?: string;
-  type: PushNotificationType;
+  senderAvatarUrl: string;
+  type: 'message' | 'like' | 'spark' | 'match';
   title: string;
   body: string;
-  targetTab: 'chat' | 'matches' | 'map';
+  targetTab: 'explore' | 'discover' | 'chats' | 'sparks';
   targetId?: string;
   read: boolean;
-  createdAt?: Timestamp | null;
-  expiresAt?: Timestamp | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AdminLogItem {
+  id: string;
+  actorUid: string;
+  actorUsername: string;
+  eventType: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface AdminOverviewResponse {
+  members: MemberProfile[];
+  logs: AdminLogItem[];
+  stats: {
+    totalMembers: number;
+    onlineNow: number;
+    sharingLocation: number;
+    totalSparks: number;
+    activeMessages: number;
+  };
 }
 
 export type GeoPermissionStatus = 'idle' | 'requesting' | 'active' | 'denied' | 'unavailable' | 'error';

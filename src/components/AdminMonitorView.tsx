@@ -1,237 +1,304 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Search, ShieldCheck } from 'lucide-react';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  Activity,
+  BadgeCheck,
+  Download,
+  RefreshCw,
+  Search,
+  Shield,
+  Users,
+} from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
-import { db, handleFirestoreError } from '../lib/firebase';
-import { OperationType, type AdminLogDoc, type AdminMemberDoc } from '../types';
-import { formatCoordinates, formatRelativeTime } from '../utils/geo';
+import { fetchAdminOverview } from '../lib/apiClient';
+import type { AdminLogItem, AdminOverviewResponse, MemberProfile } from '../types';
+import { formatRelativeTime } from '../utils/geo';
+import { Avatar } from './Avatar';
 
 interface AdminMonitorViewProps {
-  isAdmin: boolean;
+  liveMember: MemberProfile | null;
+  liveLog: AdminLogItem | null;
 }
 
-export const AdminMonitorView: React.FC<AdminMonitorViewProps> = ({ isAdmin }) => {
-  const [members, setMembers] = useState<AdminMemberDoc[]>([]);
-  const [logs, setLogs] = useState<AdminLogDoc[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [tab, setTab] = useState<'members' | 'logs'>('members');
+type AdminTab = 'members' | 'activity';
+
+function csvEscape(val: unknown): string {
+  let str = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+export const AdminMonitorView: React.FC<AdminMonitorViewProps> = ({ liveMember, liveLog }) => {
+  const [data, setData] = useState<AdminOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<AdminTab>('members');
+  const [query, setQuery] = useState('');
+
+  const loadOverview = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const overview = await fetchAdminOverview();
+      setData(overview);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load admin overview.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    if (!isAdmin) return;
+    void loadOverview();
+  }, []);
 
-    const unsubMembers = onSnapshot(
-      query(collection(db, 'adminMembers'), orderBy('createdAt', 'desc'), limit(200)),
-      (snap) => {
-        setMembers(snap.docs.map((d) => d.data() as AdminMemberDoc));
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'adminMembers')
-    );
+  // Merge live newly registered / updated members
+  useEffect(() => {
+    if (!liveMember) return;
+    setData((prev) => {
+      if (!prev) return prev;
+      const idx = prev.members.findIndex((m) => m.uid === liveMember.uid);
+      const nextMembers =
+        idx >= 0
+          ? prev.members.map((m) => (m.uid === liveMember.uid ? { ...m, ...liveMember } : m))
+          : [liveMember, ...prev.members];
+      return {
+        ...prev,
+        members: nextMembers,
+        stats: {
+          ...prev.stats,
+          totalMembers: nextMembers.length,
+          onlineNow: nextMembers.filter((m) => m.isOnline).length,
+          sharingLocation: nextMembers.filter(
+            (m) => m.shareLocation && typeof m.lat === 'number'
+          ).length,
+        },
+      };
+    });
+  }, [liveMember]);
 
-    const unsubLogs = onSnapshot(
-      query(collection(db, 'adminLogs'), orderBy('createdAt', 'desc'), limit(100)),
-      (snap) => {
-        setLogs(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<AdminLogDoc, 'id'>),
-          }))
-        );
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'adminLogs')
-    );
-
-    return () => {
-      unsubMembers();
-      unsubLogs();
-    };
-  }, [isAdmin]);
+  // Merge live activity logs
+  useEffect(() => {
+    if (!liveLog) return;
+    setData((prev) => {
+      if (!prev) return prev;
+      if (prev.logs.some((l) => l.id === liveLog.id)) return prev;
+      return {
+        ...prev,
+        logs: [liveLog, ...prev.logs].slice(0, 120),
+      };
+    });
+  }, [liveLog]);
 
   const filteredMembers = useMemo(() => {
-    const q = searchTerm.trim().replace(/^@+/, '').toLowerCase();
+    const members = data?.members || [];
+    const q = query.trim().replace(/^@+/, '').toLowerCase();
     if (!q) return members;
     return members.filter(
       (m) =>
-        m.username.toLowerCase().includes(q) ||
+        m.usernameLower.includes(q) ||
         m.displayName.toLowerCase().includes(q) ||
-        m.email.toLowerCase().includes(q) ||
-        (m.city || '').toLowerCase().includes(q)
+        m.city.toLowerCase().includes(q)
     );
-  }, [members, searchTerm]);
+  }, [data?.members, query]);
 
-  if (!isAdmin) {
-    return null;
-  }
-
-  const onlineCount = members.filter((m) => m.isOnline).length;
-  const gpsCount = members.filter((m) => m.shareLocation && typeof m.lat === 'number').length;
-  const pushCount = members.filter((m) => m.notificationsEnabled).length;
-
-  const exportCsv = () => {
-    const header = ['UID', 'Username', 'Display Name', 'Email', 'Age', 'City', 'Online', 'GPS', 'Lat', 'Lng', 'Push Enabled'];
-    const rows = members.map((m) => [
-      m.uid,
-      `@${m.username}`,
-      `"${m.displayName.replace(/"/g, '""')}"`,
-      m.email,
-      String(m.age),
-      `"${(m.city || '').replace(/"/g, '""')}"`,
-      m.isOnline ? 'Yes' : 'No',
-      m.shareLocation ? 'Yes' : 'No',
-      typeof m.lat === 'number' ? String(m.lat) : '',
-      typeof m.lng === 'number' ? String(m.lng) : '',
-      m.notificationsEnabled ? 'Yes' : 'No',
+  const handleExportCsv = () => {
+    if (!data) return;
+    const headers = ['Display Name', 'Username', 'Age', 'Town', 'Online', 'Sharing Location', 'Alerts On', 'Joined'];
+    const rows = data.members.map((m) => [
+      csvEscape(m.displayName),
+      csvEscape(`@${m.username}`),
+      csvEscape(m.age),
+      csvEscape(m.city),
+      csvEscape(m.isOnline ? 'Yes' : 'No'),
+      csvEscape(m.shareLocation ? 'Yes' : 'No'),
+      csvEscape(m.notificationsEnabled === false ? 'No' : 'Yes'),
+      csvEscape(new Date(m.createdAt).toISOString()),
     ]);
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `benue-connect-members-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `benue-connect-members-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
     URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10 pb-24 lg:pb-12 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-12 space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4" />
-            Private Admin Monitor · @{APP_CONFIG.adminUsername}
-          </p>
-          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-            {APP_CONFIG.name} Operations
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C084FC] mb-1">
+            <Shield className="w-3.5 h-3.5" />
+            Private to @{APP_CONFIG.adminUsername}
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
+            Admin Monitor
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Real-time member directory and live activity stream enforced by Firestore security rules.
+          <p className="text-sm text-purple-200/65 mt-0.5">
+            Live directory of registered members and recent community activity.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={exportCsv}
-          className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-2 cursor-pointer self-start sm:self-auto"
-        >
-          <Download className="w-4 h-4" />
-          Export Members CSV
-        </button>
-      </div>
-
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Total Registered</p>
-          <p className="mt-1 text-2xl font-bold font-mono-data text-slate-900 dark:text-white">
-            {members.length}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Online Now</p>
-          <p className="mt-1 text-2xl font-bold font-mono-data text-emerald-700 dark:text-emerald-400">
-            {onlineCount}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Sharing Live GPS</p>
-          <p className="mt-1 text-2xl font-bold font-mono-data text-slate-900 dark:text-white">
-            {gpsCount}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Push Alerts Enabled</p>
-          <p className="mt-1 text-2xl font-bold font-mono-data text-slate-900 dark:text-white">
-            {pushCount}
-          </p>
-        </div>
-      </div>
-
-      {/* View Switcher & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl self-start">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => setTab('members')}
-            className={`px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-              tab === 'members'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
-            }`}
+            onClick={() => void loadOverview()}
+            className="min-h-[40px] px-3.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-semibold text-purple-100 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            Members ({members.length})
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
           </button>
           <button
             type="button"
-            onClick={() => setTab('logs')}
-            className={`px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-              tab === 'logs'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
+            onClick={handleExportCsv}
+            disabled={!data || data.members.length === 0}
+            className="min-h-[40px] px-4 rounded-xl btn-coral text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export List
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-2xl bg-rose-500/15 border border-rose-400/35 px-4 py-3 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {[
+          { label: 'Total Members', value: data?.stats.totalMembers ?? 0 },
+          { label: 'Online Now', value: data?.stats.onlineNow ?? 0 },
+          { label: 'Sharing Location', value: data?.stats.sharingLocation ?? 0 },
+          { label: 'Sparks Sent', value: data?.stats.totalSparks ?? 0 },
+          { label: 'Active Messages', value: data?.stats.activeMessages ?? 0 },
+        ].map((stat) => (
+          <div key={stat.label} className="rounded-2xl glass-card p-4">
+            <p className="text-xs text-purple-200/60">{stat.label}</p>
+            <p className="mt-1 font-display text-2xl font-bold font-mono-data text-white">
+              {stat.value}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {/* Tabs */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="inline-flex rounded-2xl glass-card p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setTab('members')}
+            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              tab === 'members' ? 'btn-coral text-white' : 'text-purple-100/75 hover:bg-white/5'
             }`}
           >
-            Activity Logs ({logs.length})
+            <Users className="w-3.5 h-3.5" />
+            Members ({data?.members.length ?? 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('activity')}
+            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              tab === 'activity' ? 'btn-coral text-white' : 'text-purple-100/75 hover:bg-white/5'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            Activity ({data?.logs.length ?? 0})
           </button>
         </div>
 
         {tab === 'members' && (
-          <div className="relative w-full sm:w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-purple-200/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filter members by @handle or email..."
-              className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 pl-10 pr-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter members..."
+              className="w-full min-h-[40px] rounded-xl glass-card pl-10 pr-3.5 text-xs text-white placeholder:text-purple-200/45 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
             />
           </div>
         )}
       </div>
 
-      {/* Table / Feed */}
+      {/* Content */}
       {tab === 'members' ? (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="rounded-3xl glass-card overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60">
-                  <th className="py-3 px-4">Member</th>
-                  <th className="py-3 px-4">Email</th>
-                  <th className="py-3 px-4">Age</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Live Coordinates</th>
-                  <th className="py-3 px-4">Push</th>
-                  <th className="py-3 px-4">Registered</th>
+            <table className="w-full text-left text-sm min-w-[680px]">
+              <thead className="border-b border-white/10 text-[11px] uppercase tracking-wider text-purple-200/55">
+                <tr>
+                  <th className="py-3.5 px-5 font-semibold">Member</th>
+                  <th className="py-3.5 px-3 font-semibold">Age</th>
+                  <th className="py-3.5 px-3 font-semibold">Town</th>
+                  <th className="py-3.5 px-3 font-semibold">Status</th>
+                  <th className="py-3.5 px-3 font-semibold">Location</th>
+                  <th className="py-3.5 px-3 font-semibold">Alerts</th>
+                  <th className="py-3.5 px-5 font-semibold text-right">Joined</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {filteredMembers.length === 0 ? (
+              <tbody className="divide-y divide-white/5">
+                {loading && !data ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-500 dark:text-slate-400">
-                      No matching registered members.
+                    <td colSpan={7} className="py-10 text-center text-xs text-purple-200/55">
+                      Loading member directory...
+                    </td>
+                  </tr>
+                ) : filteredMembers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-purple-200/55">
+                      No matching members found.
                     </td>
                   </tr>
                 ) : (
                   filteredMembers.map((m) => (
-                    <tr key={m.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <p className="font-semibold text-slate-900 dark:text-white">{m.displayName}</p>
-                        <p className="text-emerald-700 dark:text-emerald-400">@{m.username}</p>
+                    <tr key={m.uid} className="hover:bg-white/4 transition-colors">
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-3">
+                          <Avatar
+                            src={m.avatarUrl}
+                            name={m.displayName}
+                            size="sm"
+                            online={m.isOnline}
+                            showOnlineDot
+                          />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate flex items-center gap-1">
+                              {m.displayName}
+                              {m.verified && (
+                                <BadgeCheck className="w-3.5 h-3.5 text-sky-400 shrink-0 fill-sky-400/20" />
+                              )}
+                            </p>
+                            <p className="text-xs text-[#C084FC] truncate">@{m.username}</p>
+                          </div>
+                        </div>
                       </td>
-                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {m.email}
+                      <td className="py-3.5 px-3 font-mono-data text-purple-100">{m.age}</td>
+                      <td className="py-3.5 px-3 text-purple-100/80 text-xs">
+                        {m.city || 'Not set'}
                       </td>
-                      <td className="py-3 px-4 font-mono-data text-slate-800 dark:text-slate-200">
-                        {m.age}
+                      <td className="py-3.5 px-3 text-xs">
+                        <span
+                          className={
+                            m.isOnline ? 'text-emerald-300 font-semibold' : 'text-purple-200/55'
+                          }
+                        >
+                          {m.isOnline ? 'Online' : formatRelativeTime(m.lastSeenAt)}
+                        </span>
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                        {m.isOnline ? 'Online' : `Seen ${formatRelativeTime(m.lastSeenAt)}`}
+                      <td className="py-3.5 px-3 text-xs text-purple-100/75">
+                        {m.shareLocation ? 'Live' : 'Hidden'}
                       </td>
-                      <td className="py-3 px-4 font-mono-data text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {m.shareLocation ? formatCoordinates(m.lat, m.lng) : 'Hidden'}
+                      <td className="py-3.5 px-3 text-xs text-purple-100/75">
+                        {m.notificationsEnabled === false ? 'Paused' : 'On'}
                       </td>
-                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {m.notificationsEnabled ? 'Enabled' : 'Off'}
-                      </td>
-                      <td className="py-3 px-4 font-mono-data text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      <td className="py-3.5 px-5 text-right font-mono-data text-xs text-purple-200/55">
                         {formatRelativeTime(m.createdAt)}
                       </td>
                     </tr>
@@ -242,28 +309,23 @@ export const AdminMonitorView: React.FC<AdminMonitorViewProps> = ({ isAdmin }) =
           </div>
         </div>
       ) : (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          {logs.length === 0 ? (
-            <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No activity logs yet.
-            </p>
+        <div className="rounded-3xl glass-card divide-y divide-white/5 overflow-hidden">
+          {!data || data.logs.length === 0 ? (
+            <div className="p-10 text-center text-sm text-purple-200/60">
+              No community activity logged yet.
+            </div>
           ) : (
-            logs.map((log) => (
-              <div key={log.id} className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            data.logs.map((entry) => (
+              <div
+                key={entry.id}
+                className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-white/4"
+              >
                 <div className="min-w-0">
-                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                    @{log.actorUsername}
-                  </span>
-                  <span className="mx-1.5 text-slate-400">·</span>
-                  <span className="font-mono-data text-slate-500 dark:text-slate-400">
-                    {log.eventType}
-                  </span>
-                  <p className="mt-0.5 text-sm text-slate-800 dark:text-slate-200">
-                    {log.summary}
-                  </p>
+                  <p className="text-sm text-purple-50">{entry.summary}</p>
+                  <p className="text-[11px] text-[#C084FC] mt-0.5">@{entry.actorUsername}</p>
                 </div>
-                <span className="font-mono-data text-slate-400 shrink-0">
-                  {formatRelativeTime(log.createdAt)}
+                <span className="text-xs font-mono-data text-purple-200/50 shrink-0">
+                  {formatRelativeTime(entry.createdAt)}
                 </span>
               </div>
             ))

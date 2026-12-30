@@ -8,7 +8,7 @@ export interface ToastAlert {
   body: string;
   avatarUrl?: string;
   senderName?: string;
-  targetTab?: 'chat' | 'matches' | 'map';
+  targetTab?: 'explore' | 'discover' | 'chats' | 'sparks';
   targetId?: string;
 }
 
@@ -27,33 +27,29 @@ export const NotificationToast: React.FC<NotificationToastProps> = ({
 
   return (
     <div className="fixed top-4 right-4 z-[60] max-w-sm w-[calc(100%-2rem)] animate-toast-in">
-      <div className="flex items-start gap-3 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-emerald-200 dark:border-emerald-900 p-3.5 shadow-lg">
+      <div className="flex items-start gap-3 rounded-2xl glass-card p-3.5 shadow-[0_12px_36px_rgba(0,0,0,0.45)] border-[#E04862]/35">
         <button
           type="button"
           onClick={() => onOpen(alert)}
           className="flex items-start gap-3 flex-1 min-w-0 text-left cursor-pointer"
         >
           {alert.senderName ? (
-            <Avatar src={alert.avatarUrl} name={alert.senderName} size="sm" ring="emerald" />
+            <Avatar src={alert.avatarUrl} name={alert.senderName} size="sm" online />
           ) : (
-            <div className="w-9 h-9 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-full logo-glow text-white flex items-center justify-center shrink-0">
               <Bell className="w-4 h-4" />
             </div>
           )}
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-              {alert.title}
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
-              {alert.body}
-            </p>
+            <p className="text-sm font-semibold text-white truncate">{alert.title}</p>
+            <p className="text-xs text-purple-100/75 line-clamp-2 mt-0.5">{alert.body}</p>
           </div>
         </button>
         <button
           type="button"
           onClick={onDismiss}
-          aria-label="Dismiss notification"
-          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          aria-label="Dismiss alert"
+          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-purple-200/60 hover:text-white hover:bg-white/10 cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>

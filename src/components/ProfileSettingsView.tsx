@@ -1,420 +1,403 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  BadgeCheck,
+  Bell,
   BellRing,
   Check,
   Copy,
-  LogOut,
+  Gift,
   MapPin,
-  Moon,
-  Send,
-  Sun,
+  RefreshCw,
+  Shield,
+  Sparkles,
+  UserCog,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { APP_CONFIG, getInviteShareText, getInviteUrl } from '../config/appConfig';
-import { savePushPreferences, updateMemberProfile } from '../lib/dataService';
+import { updateProfileApi } from '../lib/apiClient';
 import {
   enableWebPushNotifications,
   getNotificationPermission,
+  playSoftAlertTone,
   showNativeNotification,
 } from '../lib/messaging';
-import type { GeoCoords, GeoPermissionStatus, PublicProfile, UserPrivate } from '../types';
-import {
-  formatCoordinates,
-  sanitizeUsername,
-  validateAge,
-  validateUsername,
-} from '../utils/geo';
+import { triggerHaptic } from '../lib/telegram';
+import type { GeoCoords, GeoPermissionStatus, MemberProfile } from '../types';
+import { sanitizeUsername, validateAge, validateUsername } from '../utils/geo';
 import { Avatar } from './Avatar';
 
 interface ProfileSettingsViewProps {
-  me: PublicProfile;
-  userPrivate: UserPrivate | null;
+  me: MemberProfile;
   isAdmin: boolean;
+  mode: 'telegram' | 'preview';
   myCoords: GeoCoords | null;
   geoStatus: GeoPermissionStatus;
-  dark: boolean;
-  onToggleTheme: () => void;
+  geoError: string | null;
+  onProfileUpdated: (member: MemberProfile) => void;
   onRequestGeo: () => void;
-  onSignOut: () => Promise<void>;
+  onToggleShareLocation: () => Promise<void>;
+  onOpenAdmin: () => void;
+  onSwitchPreviewRole: (role: 'admin' | 'member') => Promise<void>;
+  onShowToast: (title: string, body: string) => void;
 }
 
 export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   me,
-  userPrivate,
   isAdmin,
+  mode,
   myCoords,
   geoStatus,
-  dark,
-  onToggleTheme,
+  geoError,
+  onProfileUpdated,
   onRequestGeo,
-  onSignOut,
+  onToggleShareLocation,
+  onOpenAdmin,
+  onSwitchPreviewRole,
+  onShowToast,
 }) => {
   const [displayName, setDisplayName] = useState(me.displayName);
   const [username, setUsername] = useState(me.username);
-  const [age, setAge] = useState(String(me.age));
-  const [city, setCity] = useState(me.city || '');
-  const [bio, setBio] = useState(me.bio || '');
-  const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl || '');
-  const [interests, setInterests] = useState<string[]>(me.interests || []);
-  const [shareLocation, setShareLocation] = useState(me.shareLocation);
+  const [ageInput, setAgeInput] = useState(String(me.age));
+  const [city, setCity] = useState(me.city);
+  const [bio, setBio] = useState(me.bio);
+  const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl);
+  const [interests, setInterests] = useState<string[]>(me.interests);
 
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState(getNotificationPermission());
+  const [alertsEnabled, setAlertsEnabled] = useState(me.notificationsEnabled ?? true);
+  const [soundEnabled, setSoundEnabled] = useState(me.notificationSound ?? true);
+  const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
+  const [enablingAlerts, setEnablingAlerts] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [switchingRole, setSwitchingRole] = useState(false);
 
-  const permission = getNotificationPermission();
-  const hasVapid = Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined)?.trim());
+  useEffect(() => {
+    setDisplayName(me.displayName);
+    setUsername(me.username);
+    setAgeInput(String(me.age));
+    setCity(me.city);
+    setBio(me.bio);
+    setAvatarUrl(me.avatarUrl);
+    setInterests(me.interests);
+    setAlertsEnabled(me.notificationsEnabled ?? true);
+    setSoundEnabled(me.notificationSound ?? true);
+  }, [me]);
 
   const toggleInterest = (tag: string) => {
-    setInterests((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : prev.length < 8 ? [...prev, tag] : prev
-    );
+    setInterests((prev) => {
+      if (prev.includes(tag)) return prev.filter((item) => item !== tag);
+      if (prev.length >= 8) return prev;
+      return [...prev, tag];
+    });
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaveMessage(null);
     setSaveError(null);
+    setSaveMessage(null);
 
-    const userCheck = validateUsername(username, isAdmin);
-    if (!userCheck.valid) {
-      setSaveError(userCheck.error || 'Invalid username.');
+    const ageCheck = validateAge(ageInput);
+    if (!ageCheck.valid) {
+      setSaveError(ageCheck.error || 'Enter a valid age (18+).');
       return;
     }
 
-    const ageCheck = validateAge(age);
-    if (!ageCheck.valid) {
-      setSaveError(ageCheck.error || 'Age must be 18 or older.');
+    const cleanName = displayName.trim();
+    if (!cleanName) {
+      setSaveError('Enter your display name.');
+      return;
+    }
+
+    let cleanHandle = me.username;
+    if (!isAdmin) {
+      const handleCheck = validateUsername(username, isAdmin);
+      if (!handleCheck.valid) {
+        setSaveError(handleCheck.error || 'Enter a valid username.');
+        return;
+      }
+      cleanHandle = handleCheck.clean;
+    }
+
+    const trimmedAvatar = avatarUrl.trim();
+    if (
+      trimmedAvatar &&
+      !trimmedAvatar.startsWith('https://') &&
+      !trimmedAvatar.startsWith('/src/assets/')
+    ) {
+      setSaveError('Profile photo link must start with https://');
       return;
     }
 
     setSaving(true);
     try {
-      await updateMemberProfile({
-        uid: me.uid,
-        previousUsername: me.username,
-        newUsername: userCheck.clean,
-        displayName,
+      const res = await updateProfileApi({
+        displayName: cleanName,
+        username: isAdmin ? undefined : cleanHandle,
         age: ageCheck.value,
-        bio,
-        city,
+        city: city.trim(),
+        bio: bio.trim(),
+        avatarUrl: trimmedAvatar,
         interests,
-        avatarUrl,
-        shareLocation,
-        notificationsEnabled: Boolean(userPrivate?.notificationsEnabled),
       });
-      setSaveMessage('Profile saved and synced.');
+      onProfileUpdated(res.member);
+      triggerHaptic('success');
+      setSaveMessage('Your profile has been saved.');
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to update profile.');
+      setSaveError(err instanceof Error ? err.message : 'Could not save your profile.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleEnablePush = async () => {
-    setPushBusy(true);
-    setPushFeedback(null);
+  const handleEnableAlerts = async () => {
+    setEnablingAlerts(true);
+    setAlertFeedback(null);
     try {
       const result = await enableWebPushNotifications();
-      await savePushPreferences({
-        uid: me.uid,
-        username: me.username,
-        notificationsEnabled: result.permission === 'granted',
-        notificationSound: userPrivate?.notificationSound ?? true,
-        fcmToken: result.token,
+      setNotifPermission(result.permission);
+      const granted = result.permission === 'granted';
+      const res = await updateProfileApi({
+        notificationsEnabled: granted,
+        notificationSound: soundEnabled,
       });
-      setPushFeedback(result.message);
+      setAlertsEnabled(granted);
+      onProfileUpdated(res.member);
+      setAlertFeedback(result.message);
+      if (granted) {
+        triggerHaptic('success');
+      }
     } finally {
-      setPushBusy(false);
+      setEnablingAlerts(false);
+    }
+  };
+
+  const handleToggleAlertsEnabled = async () => {
+    if (!alertsEnabled && notifPermission !== 'granted') {
+      await handleEnableAlerts();
+      return;
+    }
+    const next = !alertsEnabled;
+    setAlertsEnabled(next);
+    try {
+      const res = await updateProfileApi({ notificationsEnabled: next });
+      onProfileUpdated(res.member);
+      setAlertFeedback(next ? 'Instant alerts turned on.' : 'Instant alerts paused.');
+    } catch {
+      setAlertsEnabled(!next);
     }
   };
 
   const handleToggleSound = async () => {
-    await savePushPreferences({
-      uid: me.uid,
-      username: me.username,
-      notificationsEnabled: Boolean(userPrivate?.notificationsEnabled),
-      notificationSound: !(userPrivate?.notificationSound ?? true),
-    });
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    if (next) playSoftAlertTone();
+    try {
+      const res = await updateProfileApi({ notificationSound: next });
+      onProfileUpdated(res.member);
+    } catch {
+      setSoundEnabled(!next);
+    }
   };
 
-  const handleTestNotification = async () => {
-    const ok = await showNativeNotification({
-      title: `${APP_CONFIG.name} · Test Alert`,
-      body: 'Web push notifications are working for incoming messages and match requests.',
+  const handleTestAlert = async () => {
+    if (soundEnabled) playSoftAlertTone();
+    const sent = await showNativeNotification({
+      title: `${APP_CONFIG.name}`,
+      body: 'Alerts are working! You will hear about new messages and sparks right away.',
       tag: 'benue-connect-test',
-      targetTab: 'matches',
+      targetTab: 'sparks',
     });
-    setPushFeedback(
-      ok
-        ? 'Test notification sent. Check your system notification tray.'
-        : 'Enable notification permission above first to receive browser alerts.'
-    );
+    if (!sent) {
+      onShowToast(
+        APP_CONFIG.name,
+        'Alerts are ready! Turn on device alerts above to receive them outside this screen.'
+      );
+    } else {
+      setAlertFeedback('Test alert sent.');
+    }
   };
 
   const handleCopyInvite = async () => {
+    const text = getInviteShareText(me.username);
     try {
-      await navigator.clipboard.writeText(getInviteShareText(me.username));
+      await navigator.clipboard.writeText(text);
       setCopiedInvite(true);
-      setTimeout(() => setCopiedInvite(false), 2000);
+      triggerHaptic('light');
+      onShowToast('Invite link copied', 'Share it with friends to invite them to Benue Connect.');
+      setTimeout(() => setCopiedInvite(false), 2400);
     } catch {
-      setCopiedInvite(false);
+      onShowToast('Share link', getInviteUrl(me.username));
+    }
+  };
+
+  const handleRoleSwitch = async (role: 'admin' | 'member') => {
+    setSwitchingRole(true);
+    try {
+      await onSwitchPreviewRole(role);
+    } finally {
+      setSwitchingRole(false);
     }
   };
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-10 pb-24 lg:pb-12 space-y-6">
-      {/* Header Summary */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-4">
-          <Avatar src={avatarUrl} name={displayName || me.displayName} size="xl" ring="emerald" />
-          <div>
-            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-              {me.displayName}{' '}
-              <span className="font-sans font-normal text-slate-500 dark:text-slate-400">
-                {me.age}
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-12 space-y-6">
+      {/* Header Summary Card */}
+      <section className="rounded-3xl glass-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <Avatar
+            src={me.avatarUrl}
+            name={me.displayName}
+            size="lg"
+            shape="rounded"
+            online={me.isOnline}
+            showOnlineDot
+          />
+          <div className="min-w-0">
+            <h1 className="font-display text-2xl font-bold text-white truncate flex items-center gap-1.5">
+              <span className="truncate">
+                {me.displayName}, {me.age}
               </span>
+              {me.verified && (
+                <BadgeCheck className="w-5 h-5 text-sky-400 shrink-0 fill-sky-400/20" />
+              )}
             </h1>
-            <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-              @{me.username}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {userPrivate?.email || 'Verified member'}
+            <p className="text-sm font-semibold text-[#C084FC] truncate">@{me.username}</p>
+            <p className="text-xs text-purple-200/60 mt-0.5 truncate">
+              {me.city || 'Add your town to help nearby matches find you'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start">
+        {isAdmin && (
           <button
             type="button"
-            onClick={onToggleTheme}
-            className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
+            onClick={onOpenAdmin}
+            className="min-h-[42px] px-4 rounded-xl btn-purple-glass text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
           >
-            {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            {dark ? 'Light' : 'Dark'}
+            <Shield className="w-4 h-4 text-[#FF9B85]" />
+            Open Admin Monitor
           </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5 cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/30"
-          >
-            <LogOut className="w-4 h-4" />
-            Sign Out
-          </button>
-        </div>
-      </div>
-
-      {/* FCM Web Push Notifications Card */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <BellRing className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Web Push Notifications (FCM)
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                Receive instant alerts for incoming encrypted messages and match requests.
-              </p>
-              <p className="mt-1.5 text-xs font-mono-data text-slate-500 dark:text-slate-400">
-                Permission: {permission} · FCM token:{' '}
-                {userPrivate?.fcmToken ? 'Registered' : hasVapid ? 'Pending opt-in' : 'Needs VAPID key'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={pushBusy}
-            onClick={handleEnablePush}
-            className="min-h-[42px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <BellRing className="w-4 h-4" />
-            {pushBusy ? 'Enabling...' : permission === 'granted' ? 'Refresh FCM Token' : 'Enable Push Alerts'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTestNotification}
-            className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            Send Test Alert
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleSound}
-            className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
-          >
-            {(userPrivate?.notificationSound ?? true) ? (
-              <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-slate-400" />
-            )}
-            {(userPrivate?.notificationSound ?? true) ? 'Sound on' : 'Muted'}
-          </button>
-        </div>
-
-        {pushFeedback && (
-          <p className="text-xs text-emerald-700 dark:text-emerald-400">{pushFeedback}</p>
         )}
       </section>
 
-      {/* Live GPS Coordinates Panel */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <MapPin className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Live GPS Tracking
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-data mt-0.5">
-              {myCoords
-                ? `${formatCoordinates(myCoords.lat, myCoords.lng)} (±${myCoords.accuracyMeters}m)`
-                : formatCoordinates(me.lat, me.lng)}{' '}
-              · Status: {geoStatus}
-            </p>
-          </div>
+      {/* Edit Profile Form */}
+      <form onSubmit={handleSaveProfile} className="rounded-3xl glass-card p-5 sm:p-6 space-y-5">
+        <div>
+          <h2 className="font-display text-lg font-bold text-white">Your Profile</h2>
+          <p className="text-xs text-purple-200/60 mt-0.5">
+            Your age stays separate from your @username so your profile always looks clean.
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={onRequestGeo}
-          className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer self-start sm:self-auto"
-        >
-          Refresh GPS Fix
-        </button>
-      </section>
-
-      {/* Profile Editor Form */}
-      <form
-        onSubmit={handleSaveProfile}
-        className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5"
-      >
-        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-          Profile Details
-        </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Display Name
-            </span>
+          <label className="space-y-1.5">
+            <span className="text-xs font-semibold text-purple-100/85">Display Name</span>
             <input
               type="text"
-              required
               maxLength={60}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              placeholder="Your name"
+              className="w-full min-h-[44px] rounded-xl bg-white/6 border border-white/10 px-3.5 text-sm text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
             />
           </label>
 
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Age (18+)
-            </span>
+          <label className="space-y-1.5">
+            <span className="text-xs font-semibold text-purple-100/85">Age (18+)</span>
             <input
               type="number"
-              required
               min={APP_CONFIG.minAge}
               max={APP_CONFIG.maxAge}
-              value={age}
-              onChange={(e) => setAge(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white font-mono-data focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              value={ageInput}
+              onChange={(e) => setAgeInput(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl bg-white/6 border border-white/10 px-3.5 text-sm font-mono-data text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
             />
           </label>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Username
-            </span>
-            <div className="mt-1.5 relative flex items-center">
-              <span className="absolute left-3.5 text-sm text-slate-400">@</span>
+          <label className="space-y-1.5">
+            <span className="text-xs font-semibold text-purple-100/85">@username</span>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-[#C084FC]">
+                @
+              </span>
               <input
                 type="text"
-                required
-                disabled={isAdmin}
                 maxLength={24}
+                disabled={isAdmin}
                 value={username}
                 onChange={(e) => setUsername(sanitizeUsername(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-3.5 py-2.5 text-sm text-slate-900 dark:text-white disabled:opacity-75 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                placeholder="yourhandle"
+                className="w-full min-h-[44px] rounded-xl bg-white/6 border border-white/10 pl-8 pr-3.5 text-sm text-white disabled:opacity-60 placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
               />
             </div>
           </label>
 
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Area / Town
-            </span>
+          <label className="space-y-1.5">
+            <span className="text-xs font-semibold text-purple-100/85">Town / Neighborhood</span>
             <input
               type="text"
               maxLength={80}
               value={city}
               onChange={(e) => setCity(e.target.value)}
-              placeholder="e.g. Gboko, Makurdi, Otukpo"
-              className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              placeholder="e.g. High Level, Makurdi"
+              className="w-full min-h-[44px] rounded-xl bg-white/6 border border-white/10 px-3.5 text-sm text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
             />
           </label>
         </div>
 
-        <label className="block">
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            Bio
-          </span>
+        <label className="block space-y-1.5">
+          <span className="text-xs font-semibold text-purple-100/85">About You</span>
           <textarea
             rows={3}
             maxLength={280}
             value={bio}
             onChange={(e) => setBio(e.target.value)}
-            className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600 resize-none"
+            placeholder="Share a quick intro about what you enjoy and who you'd like to meet..."
+            className="w-full rounded-xl bg-white/6 border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70 resize-none"
           />
+          <span className="block text-right text-[11px] font-mono-data text-purple-200/45">
+            {bio.length}/280
+          </span>
         </label>
 
-        <label className="block">
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            Avatar Image URL
-          </span>
+        <label className="block space-y-1.5">
+          <span className="text-xs font-semibold text-purple-100/85">Profile Photo URL (optional)</span>
           <input
             type="url"
+            maxLength={500}
             value={avatarUrl}
             onChange={(e) => setAvatarUrl(e.target.value)}
-            className="mt-1.5 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            placeholder="https://..."
+            className="w-full min-h-[44px] rounded-xl bg-white/6 border border-white/10 px-3.5 text-sm text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-[#9D4EDD]/70"
           />
         </label>
 
-        <div>
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            Interests
-          </span>
-          <div className="mt-2 flex flex-wrap gap-2">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-purple-100/85 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#E86A58]" />
+              Interests ({interests.length}/8)
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
             {APP_CONFIG.interestsCatalog.map((tag) => {
-              const selected = interests.includes(tag);
+              const active = interests.includes(tag);
               return (
                 <button
                   key={tag}
                   type="button"
                   onClick={() => toggleInterest(tag)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-emerald-700 text-white border-emerald-700'
-                      : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer border ${
+                    active
+                      ? 'btn-coral text-white border-transparent'
+                      : 'glass-card-subtle text-purple-100/75 hover:border-purple-400/40'
                   }`}
                 >
-                  {selected && <Check className="inline w-3 h-3 mr-1 -mt-0.5" />}
                   {tag}
                 </button>
               );
@@ -422,60 +405,203 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800 cursor-pointer">
-          <div>
-            <span className="text-sm font-semibold text-slate-900 dark:text-white block">
-              Show my pin on the Live Map
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              Disable to stay searchable offline without broadcasting GPS coordinates.
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            checked={shareLocation}
-            onChange={(e) => setShareLocation(e.target.checked)}
-            className="w-5 h-5 accent-emerald-700 shrink-0"
-          />
-        </label>
-
         {saveError && (
-          <p className="text-sm text-rose-600 dark:text-rose-400" role="alert">
+          <p className="rounded-xl bg-rose-500/15 border border-rose-400/35 px-3.5 py-2.5 text-xs text-rose-200">
             {saveError}
           </p>
         )}
         {saveMessage && (
-          <p className="text-sm text-emerald-700 dark:text-emerald-400">{saveMessage}</p>
+          <p className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2.5 text-xs text-emerald-200">
+            {saveMessage}
+          </p>
         )}
 
         <button
           type="submit"
           disabled={saving}
-          className="min-h-[44px] px-6 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+          className="w-full sm:w-auto min-h-[46px] px-7 rounded-2xl btn-coral text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
         >
           {saving ? 'Saving...' : 'Save Changes'}
         </button>
       </form>
 
-      {/* Invite Friends Link */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="min-w-0">
-          <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            Invite to {APP_CONFIG.name}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 truncate font-mono-data mt-0.5">
-            {getInviteUrl(me.username)}
+      {/* Location Sharing Card */}
+      <section className="rounded-3xl glass-card p-5 sm:p-6 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl logo-glow text-white flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white">Live Location</h2>
+              <p className="text-xs text-purple-200/65 mt-0.5 leading-relaxed">
+                {geoStatus === 'active' && myCoords
+                  ? 'Your distance is live and updating while you explore.'
+                  : geoError || 'Show up on the Live Map and see how close people are right now.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void onToggleShareLocation()}
+            role="switch"
+            aria-checked={me.shareLocation}
+            aria-label="Toggle live location sharing"
+            className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+              me.shareLocation ? 'bg-gradient-to-r from-[#E86A58] to-[#E04862]' : 'bg-white/15'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                me.shareLocation ? 'translate-x-5' : ''
+              }`}
+            />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onRequestGeo}
+          className="min-h-[40px] px-4 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-semibold text-purple-100 inline-flex items-center gap-2 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${geoStatus === 'requesting' ? 'animate-spin' : ''}`} />
+          {myCoords ? 'Refresh Location' : 'Enable Location'}
+        </button>
+      </section>
+
+      {/* Instant Alerts Card */}
+      <section className="rounded-3xl glass-card p-5 sm:p-6 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-violet-500/25 border border-violet-400/35 text-violet-200 flex items-center justify-center shrink-0">
+              <BellRing className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white">Instant Alerts</h2>
+              <p className="text-xs text-purple-200/65 mt-0.5 leading-relaxed">
+                Get notified right away for new messages, likes, and sparks.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleAlertsEnabled()}
+            role="switch"
+            aria-checked={alertsEnabled && notifPermission === 'granted'}
+            aria-label="Toggle instant alerts"
+            className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+              alertsEnabled && notifPermission === 'granted'
+                ? 'bg-gradient-to-r from-[#E86A58] to-[#E04862]'
+                : 'bg-white/15'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                alertsEnabled && notifPermission === 'granted' ? 'translate-x-5' : ''
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {notifPermission !== 'granted' && (
+            <button
+              type="button"
+              disabled={enablingAlerts}
+              onClick={() => void handleEnableAlerts()}
+              className="min-h-[40px] px-4 rounded-xl btn-coral text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {enablingAlerts ? 'Turning on...' : 'Turn On Alerts'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleToggleSound()}
+            className="min-h-[40px] px-4 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-semibold text-purple-100 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-300" /> : <VolumeX className="w-3.5 h-3.5 text-purple-200/50" />}
+            Sound {soundEnabled ? 'On' : 'Off'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleTestAlert()}
+            className="min-h-[40px] px-4 rounded-xl btn-purple-glass text-white text-xs font-semibold cursor-pointer"
+          >
+            Send Test Alert
+          </button>
+        </div>
+
+        {alertFeedback && (
+          <p className="text-xs text-purple-100/80 rounded-xl glass-card-subtle px-3.5 py-2">
+            {alertFeedback}
           </p>
+        )}
+      </section>
+
+      {/* Invite Friends Card */}
+      <section className="rounded-3xl glass-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#E04862]/20 border border-[#E04862]/35 text-[#FF9B85] flex items-center justify-center shrink-0">
+            <Gift className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-white">Invite Friends</h2>
+            <p className="text-xs text-purple-200/65 mt-0.5">
+              Bring your circle onto {APP_CONFIG.name} and connect faster.
+            </p>
+          </div>
         </div>
         <button
           type="button"
-          onClick={handleCopyInvite}
-          className="min-h-[40px] px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+          onClick={() => void handleCopyInvite()}
+          className="min-h-[42px] px-5 rounded-xl btn-purple-glass text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
         >
-          {copiedInvite ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-          {copiedInvite ? 'Copied Link' : 'Copy Invite Link'}
+          {copiedInvite ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+          {copiedInvite ? 'Copied!' : 'Copy Invite Link'}
         </button>
       </section>
+
+      {/* Desktop Preview Account Switcher (hidden inside real Telegram) */}
+      {mode === 'preview' && (
+        <section className="rounded-3xl glass-card-subtle p-5 space-y-3 border border-white/10">
+          <div className="flex items-center gap-2 text-xs font-semibold text-purple-100/85">
+            <UserCog className="w-4 h-4 text-[#C084FC]" />
+            Preview View
+          </div>
+          <p className="text-xs text-purple-200/60">
+            Switch between the owner account (@{APP_CONFIG.adminUsername}) and a standard member view while browsing outside Telegram.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={switchingRole || isAdmin}
+              onClick={() => void handleRoleSwitch('admin')}
+              className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold cursor-pointer ${
+                isAdmin
+                  ? 'btn-coral text-white'
+                  : 'bg-white/8 text-purple-100 hover:bg-white/14'
+              }`}
+            >
+              @{APP_CONFIG.adminUsername}
+            </button>
+            <button
+              type="button"
+              disabled={switchingRole || !isAdmin}
+              onClick={() => void handleRoleSwitch('member')}
+              className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold cursor-pointer ${
+                !isAdmin
+                  ? 'btn-coral text-white'
+                  : 'bg-white/8 text-purple-100 hover:bg-white/14'
+              }`}
+            >
+              Regular Member
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

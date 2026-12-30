@@ -6,11 +6,30 @@
     --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --bg-midnight: #120E1D;
+    --bg-plum: #1B1429;
+    --glass-card: rgba(30, 25, 45, 0.84);
+    --glass-border: rgba(157, 78, 221, 0.22);
+    --coral-start: #E86A58;
+    --rose-end: #E04862;
+    --violet-accent: #7C3AED;
+    --magenta-accent: #9D4EDD;
   }
 
   html {
     font-family: var(--font-sans);
+    background-color: var(--bg-midnight);
+    color: #ffffff;
     scroll-behavior: smooth;
+  }
+
+  body {
+    background:
+      radial-gradient(circle at 18% 4%, rgba(224, 72, 98, 0.16), transparent 36%),
+      radial-gradient(circle at 86% 12%, rgba(124, 58, 237, 0.18), transparent 38%),
+      linear-gradient(180deg, #120E1D 0%, #171126 52%, #1B1429 100%);
+    background-attachment: fixed;
+    min-height: 100vh;
   }
 
   h1, h2, h3, .font-display {
@@ -23,7 +42,45 @@
   }
 }
 
-/* Smooth fade/slide transitions honoring reduced motion */
+.glass-card {
+  background: rgba(30, 25, 45, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(157, 78, 221, 0.2);
+}
+
+.glass-card-subtle {
+  background: rgba(30, 25, 45, 0.62);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.btn-coral {
+  background: linear-gradient(135deg, #E86A58 0%, #E04862 100%);
+  box-shadow: 0 6px 20px -6px rgba(224, 72, 98, 0.55);
+}
+
+.btn-coral:hover {
+  filter: brightness(1.06);
+}
+
+.btn-purple-glass {
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.52) 0%, rgba(157, 78, 221, 0.42) 100%);
+  border: 1px solid rgba(192, 132, 252, 0.42);
+  box-shadow: 0 6px 20px -8px rgba(124, 58, 237, 0.55);
+}
+
+.btn-purple-glass:hover {
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.66) 0%, rgba(157, 78, 221, 0.56) 100%);
+}
+
+.logo-glow {
+  background: radial-gradient(circle at 30% 25%, rgba(232, 106, 88, 0.45), rgba(157, 78, 221, 0.28) 55%, rgba(30, 25, 45, 0.9) 100%);
+  border: 1px solid rgba(236, 72, 153, 0.5);
+  box-shadow: 0 0 18px rgba(224, 72, 98, 0.35), 0 0 28px rgba(124, 58, 237, 0.28);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   @keyframes sheetUp {
     from {
@@ -36,7 +93,7 @@
     }
   }
   .animate-sheet-up {
-    animation: sheetUp 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: sheetUp 190ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes toastIn {
     from {
@@ -53,7 +110,6 @@
   }
 }
 
-/* Hide scrollbars cleanly where appropriate */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -62,7 +118,6 @@
   scrollbar-width: none;
 }
 
-/* Safe area bottom padding for mobile */
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
