@@ -480,13 +480,28 @@ interface TelegramUser {
   photo_url?: string;
 }
 
+function getNormalizedBotToken(): string {
+  return (process.env.TELEGRAM_BOT_TOKEN || '').trim().replace(/^["']+|["']+$/g, '');
+}
+
+function getSafeBotUsername(): string {
+  const raw = (process.env.TELEGRAM_BOT_USERNAME || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/^https?:\/\/t\.me\//i, '')
+    .replace(/^@+/, '')
+    .replace(/\/.*$/, '');
+  // Strictly accept only Telegram usernames (never leak a bot token containing ':')
+  return /^[a-zA-Z0-9_]{5,32}$/.test(raw) ? raw : '';
+}
+
 function verifyTelegramInitData(initData: string): TelegramUser | null {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const botToken = getNormalizedBotToken();
   if (!initData || !botToken) return null;
   try {
     const params = new URLSearchParams(initData);
-    const receivedHash = params.get('hash');
-    if (!receivedHash) return null;
+    const receivedHash = (params.get('hash') || '').trim();
+    if (!/^[a-fA-F0-9]{64}$/.test(receivedHash)) return null;
     params.delete('hash');
 
     const sorted = Array.from(params.entries())
@@ -497,8 +512,8 @@ function verifyTelegramInitData(initData: string): TelegramUser | null {
     const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
     const computedHash = crypto.createHmac('sha256', secretKey).update(sorted).digest('hex');
 
-    const a = Buffer.from(receivedHash, 'hex');
-    const b = Buffer.from(computedHash, 'hex');
+    const a = Buffer.from(receivedHash.toLowerCase(), 'hex');
+    const b = Buffer.from(computedHash.toLowerCase(), 'hex');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
     const authDate = Number(params.get('auth_date') || 0);
@@ -513,12 +528,12 @@ function verifyTelegramInitData(initData: string): TelegramUser | null {
 }
 
 function verifyTelegramLoginWidget(payload: Record<string, unknown>): TelegramUser | null {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const receivedHash = typeof payload.hash === 'string' ? payload.hash : '';
+  const botToken = getNormalizedBotToken();
+  const receivedHash = typeof payload.hash === 'string' ? payload.hash.trim() : '';
   const id = Number(payload.id);
   const firstName = typeof payload.first_name === 'string' ? payload.first_name : '';
   const authDate = Number(payload.auth_date || 0);
-  if (!botToken || !receivedHash || !Number.isFinite(id) || !firstName) return null;
+  if (!botToken || !/^[a-fA-F0-9]{64}$/.test(receivedHash) || !Number.isFinite(id) || !firstName) return null;
   if (!authDate || Math.floor(Date.now() / 1000) - authDate > 86400) return null;
 
   try {
@@ -532,8 +547,8 @@ function verifyTelegramLoginWidget(payload: Record<string, unknown>): TelegramUs
     const secretKey = crypto.createHash('sha256').update(botToken).digest();
     const computedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
 
-    const a = Buffer.from(receivedHash, 'hex');
-    const b = Buffer.from(computedHash, 'hex');
+    const a = Buffer.from(receivedHash.toLowerCase(), 'hex');
+    const b = Buffer.from(computedHash.toLowerCase(), 'hex');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
     return {
@@ -797,10 +812,10 @@ async function startServer() {
 
   // Public non-secret config for official Telegram Login Widget
   app.get('/api/auth/public-config', (_req: Request, res: Response) => {
-    const botUsername = (process.env.TELEGRAM_BOT_USERNAME || '').trim().replace(/^@+/, '');
+    const botUsername = getSafeBotUsername();
     res.json({
       botUsername,
-      telegramBotReady: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+      telegramBotReady: Boolean(getNormalizedBotToken()),
     });
   });
 
@@ -826,7 +841,7 @@ async function startServer() {
   // 1a. Telegram Mini App auto-authentication
   app.post('/api/auth/telegram', (req: Request, res: Response) => {
     const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
-    const botTokenConfigured = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+    const botTokenConfigured = Boolean(getNormalizedBotToken());
 
     if (!initData) {
       res.status(401).json({ error: 'Open Benue Connect from your Telegram account to sign in.' });
