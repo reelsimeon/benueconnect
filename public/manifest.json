@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "Benue Connect",
+  "short_name": "BenueConnect",
+  "description": "Real-time social map, member discovery, end-to-end encrypted 30-day chat, and instant push alerts.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B1210",
+  "theme_color": "#047857",
+  "icons": [
+    {
+      "src": "/src/assets/images/app_icon_benue_1798588454274.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

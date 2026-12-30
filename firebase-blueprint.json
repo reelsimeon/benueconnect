@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public non-PII member profile used for Snap Map pins and online/offline username discovery.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]{3,24}$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]{3,24}$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "age": { "type": "integer", "description": "Validated member age (18 to 120)." },
+        "bio": { "type": "string", "maxLength": 280 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 80 },
+        "interests": { "type": "array", "description": "Up to 8 short interest labels." },
+        "isOnline": { "type": "boolean" },
+        "shareLocation": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "publicKeyJwk": { "type": "string", "maxLength": 1000 },
+        "locationUpdatedAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLower", "displayName", "age", "isOnline", "shareLocation", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private PII, FCM push token, notification preferences, and owner-scoped ECDH private key JWK.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "fcmToken": { "type": "string", "maxLength": 4096 },
+        "notificationsEnabled": { "type": "boolean" },
+        "notificationSound": { "type": "boolean" },
+        "privateKeyJwk": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "notificationsEnabled", "notificationSound", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Unique lowercase @username reservation record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]{3,24}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator marker restricted strictly to @simeonfitness.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "enum": ["simeonfitness"] },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "email", "createdAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Admin-only member directory synced in real time upon registration and updates.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]{3,24}$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "age": { "type": "integer" },
+        "city": { "type": "string", "maxLength": 80 },
+        "isOnline": { "type": "boolean" },
+        "shareLocation": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "notificationsEnabled": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "email", "age", "isOnline", "shareLocation", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "AdminLog": {
+      "title": "AdminLog",
+      "description": "Real-time activity audit log readable exclusively by @simeonfitness admin.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "eventType": { "type": "string", "enum": ["signup", "login", "profile_update", "location_shared", "match_request", "match_accepted", "message_sent", "notification_enabled"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorUsername", "eventType", "summary", "createdAt"]
+    },
+    "MatchRequest": {
+      "title": "MatchRequest",
+      "description": "Connection request between two members with terminal status locking.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "toUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "fromDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "toDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fromAvatarUrl": { "type": "string", "maxLength": 500 },
+        "toAvatarUrl": { "type": "string", "maxLength": 500 },
+        "fromAge": { "type": "integer" },
+        "toAge": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "fromUsername", "toUsername", "fromDisplayName", "toDisplayName", "fromAge", "toAge", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Pairwise encrypted chat thread metadata with 30-day retention.",
+      "type": "object",
+      "properties": {
+        "participantA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantAUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "participantBUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "lastMessageHint": { "type": "string", "maxLength": 80 },
+        "lastMessageSenderUid": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantA", "participantB", "participantAUsername", "participantBUsername", "lastMessageHint", "lastMessageAt", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "End-to-end AES-256-GCM encrypted message with 30-day TTL expiration timestamp.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ciphertext": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "iv": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "algorithm": { "type": "string", "enum": ["ECDH-P256-AES-256-GCM"] },
+        "senderPublicKeyJwk": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "recipientUid", "ciphertext", "iv", "algorithm", "createdAt", "expiresAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Real-time FCM & in-app alert queue item for incoming messages and match requests.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "senderDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderAvatarUrl": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "enum": ["message", "match_request", "match_accepted"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetTab": { "type": "string", "enum": ["chat", "matches", "map"] },
+        "targetId": { "type": "string", "maxLength": 200 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "senderUid", "senderUsername", "senderDisplayName", "type", "title", "body", "targetTab", "read", "createdAt", "expiresAt"]
+    }
+  },
+  "firestore": {
+    "/publicProfiles/{uid}": { "schema": { "$ref": "#/entities/PublicProfile" }, "description": "Non-PII public profiles for map & username search." },
+    "/userPrivate/{uid}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Private PII, FCM tokens, and private keys." },
+    "/usernames/{usernameLower}": { "schema": { "$ref": "#/entities/UsernameClaim" }, "description": "Unique lowercase @username reservations." },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Admin role markers restricted to @simeonfitness." },
+    "/adminMembers/{uid}": { "schema": { "$ref": "#/entities/AdminMember" }, "description": "Admin-only synced member directory." },
+    "/adminLogs/{logId}": { "schema": { "$ref": "#/entities/AdminLog" }, "description": "Admin-only live activity log stream." },
+    "/matchRequests/{requestId}": { "schema": { "$ref": "#/entities/MatchRequest" }, "description": "Pairwise match requests." },
+    "/conversations/{convId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Encrypted chat thread headers." },
+    "/conversations/{convId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "30-day encrypted chat messages." },
+    "/pushNotifications/{notifId}": { "schema": { "$ref": "#/entities/PushNotification" }, "description": "Real-time FCM & in-app push alerts." }
+  }
+}

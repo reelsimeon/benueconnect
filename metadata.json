@@ -1,0 +1,6 @@
+{
+  "name": "Benue Connect",
+  "description": "Real-time social map, member discovery, end-to-end encrypted 30-day chat, instant push alerts, and live GPS proximity powered by Firebase and Google Maps Platform.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
