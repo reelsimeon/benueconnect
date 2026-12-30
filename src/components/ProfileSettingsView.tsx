@@ -348,7 +348,9 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
         <div>
           <h2 className="font-display text-xl font-extrabold text-white">Your Profile</h2>
           <p className="text-xs text-purple-200/65 mt-0.5">
-            Synced directly with your Telegram account. Your age stays separate from your @username.
+            {me.authMethod === 'phone'
+              ? `Signed in with ${me.phoneMasked || 'your phone number'}. Your age stays separate from your @username.`
+              : 'Synced directly with your Telegram account. Your age stays separate from your @username.'}
           </p>
         </div>
 
@@ -664,7 +666,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           className="min-h-[42px] px-5 rounded-2xl glass-pill hover:bg-rose-500/20 text-xs font-bold text-rose-200 inline-flex items-center gap-2 cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
-          Sign out of Telegram session
+          Sign out
         </button>
       </div>
     </div>

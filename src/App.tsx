@@ -63,6 +63,8 @@ function AppShell() {
     authError,
     setMe,
     signInWithWidget,
+    signUpWithPhone,
+    signInWithPhone,
     signOut,
   } = useAuth();
 
@@ -506,6 +508,8 @@ function AppShell() {
         telegramBotReady={telegramBotReady}
         authError={authError}
         onWidgetAuth={signInWithWidget}
+        onPhoneRegister={signUpWithPhone}
+        onPhoneLogin={signInWithPhone}
       />
     );
   }

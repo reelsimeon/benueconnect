@@ -4,6 +4,8 @@ export type MessageStatus = 'sent' | 'delivered' | 'read';
 
 export interface MemberProfile {
   uid: string;
+  authMethod?: 'telegram' | 'phone';
+  phoneMasked?: string;
   username: string;
   usernameLower: string;
   displayName: string;

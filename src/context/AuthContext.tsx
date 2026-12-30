@@ -3,7 +3,9 @@ import {
   authenticateTelegram,
   authenticateTelegramWidget,
   fetchPublicAuthConfig,
+  loginWithPhone,
   logoutApi,
+  registerWithPhone,
   restoreSessionApi,
 } from '../lib/apiClient';
 import { initTelegramMiniApp } from '../lib/telegram';
@@ -19,6 +21,13 @@ interface AuthContextValue {
   authError: string | null;
   setMe: React.Dispatch<React.SetStateAction<MemberProfile | null>>;
   signInWithWidget: (payload: Record<string, unknown>) => Promise<void>;
+  signUpWithPhone: (params: {
+    displayName: string;
+    phone: string;
+    password: string;
+    confirmedAdult: boolean;
+  }) => Promise<void>;
+  signInWithPhone: (params: { phone: string; password: string }) => Promise<void>;
   signOut: () => Promise<void>;
   retryAuth: () => Promise<void>;
 }
@@ -65,12 +74,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // 3. Not yet signed in outside Telegram: show authentic Telegram Sign-In screen
+      // 3. Not yet signed in outside Telegram: show Telegram or Phone Sign-In screen
       setMe(null);
       setIsAdmin(false);
       setVerifiedViaTelegram(false);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to connect to Telegram.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to connect right now.');
     } finally {
       setReady(true);
     }
@@ -86,6 +95,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMe(res.member);
     setIsAdmin(res.isAdmin);
     setVerifiedViaTelegram(res.verifiedViaTelegram);
+  }, []);
+
+  const signUpWithPhone = useCallback(
+    async (params: {
+      displayName: string;
+      phone: string;
+      password: string;
+      confirmedAdult: boolean;
+    }) => {
+      setAuthError(null);
+      const res = await registerWithPhone(params);
+      setMe(res.member);
+      setIsAdmin(false);
+      setVerifiedViaTelegram(false);
+    },
+    []
+  );
+
+  const signInWithPhone = useCallback(async (params: { phone: string; password: string }) => {
+    setAuthError(null);
+    const res = await loginWithPhone(params);
+    setMe(res.member);
+    setIsAdmin(false);
+    setVerifiedViaTelegram(false);
   }, []);
 
   const signOut = useCallback(async () => {
@@ -107,6 +140,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authError,
         setMe,
         signInWithWidget,
+        signUpWithPhone,
+        signInWithPhone,
         signOut,
         retryAuth: performAuth,
       }}

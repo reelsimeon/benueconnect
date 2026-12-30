@@ -34,6 +34,11 @@ type MessageStatus = 'sent' | 'delivered' | 'read';
 interface MemberRecord {
   uid: string;
   telegramId: number;
+  authMethod?: 'telegram' | 'phone';
+  phoneNormalized?: string;
+  phoneMasked?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   username: string;
   usernameLower: string;
   displayName: string;
@@ -453,7 +458,10 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
     `SameSite=${isHttps ? 'None' : 'Lax'}`,
     `Max-Age=${30 * 24 * 60 * 60}`,
   ];
-  if (isHttps) attrs.push('Secure');
+  if (isHttps) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
@@ -467,8 +475,91 @@ function clearSessionCookie(req: Request, res: Response): void {
     `SameSite=${isHttps ? 'None' : 'Lax'}`,
     'Max-Age=0',
   ];
-  if (isHttps) attrs.push('Secure');
+  if (isHttps) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
   res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+// --- Phone Number & Password Authentication Helpers ---
+function normalizePhoneNumber(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+  let digits = '';
+  if (cleaned.startsWith('+')) {
+    digits = cleaned.slice(1);
+  } else if (/^0[789][01]\d{8}$/.test(cleaned)) {
+    // Nigerian local mobile format (e.g., 08012345678 -> +2348012345678)
+    digits = `234${cleaned.slice(1)}`;
+  } else if (/^234[789][01]\d{8}$/.test(cleaned)) {
+    digits = cleaned;
+  } else {
+    digits = cleaned;
+  }
+  if (!/^\d{8,15}$/.test(digits)) return null;
+  return `+${digits}`;
+}
+
+function maskPhoneNumber(e164: string): string {
+  if (e164.length <= 6) return '••••';
+  return `${e164.slice(0, 4)} •••• ${e164.slice(-3)}`;
+}
+
+function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
+  if (!salt || !expectedHash) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(key: string, maxAttempts = 15, windowMs = 10 * 60 * 1000): boolean {
+  const t = nowMs();
+  if (authRateBuckets.size > 5000) {
+    for (const [k, v] of authRateBuckets.entries()) {
+      if (v.resetAt <= t) authRateBuckets.delete(k);
+    }
+  }
+  const bucket = authRateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= t) {
+    authRateBuckets.set(key, { count: 1, resetAt: t + windowMs });
+    return true;
+  }
+  if (bucket.count >= maxAttempts) return false;
+  bucket.count += 1;
+  return true;
+}
+
+function isTrustedOriginForCookieAuth(req: Request): boolean {
+  // Non-mutating requests or requests explicitly carrying Bearer header are safe
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) return true;
+  if ((req.headers.authorization || '').startsWith('Bearer ')) return true;
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser / WebView direct calls
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!host) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
 }
 
 // --- Official Telegram Cryptographic Verifications ---
@@ -599,8 +690,19 @@ function publicMemberView(m: MemberRecord) {
 function selfMemberView(m: MemberRecord) {
   return {
     ...publicMemberView(m),
+    authMethod: m.authMethod || (m.verifiedViaTelegram ? 'telegram' : 'phone'),
+    phoneMasked: m.phoneMasked || undefined,
     notificationsEnabled: m.notificationsEnabled,
     notificationSound: m.notificationSound,
+  };
+}
+
+function sanitizeAdminMemberView(m: MemberRecord) {
+  const { passwordHash: _h, passwordSalt: _s, phoneNormalized: _p, ...safe } = m;
+  return {
+    ...safe,
+    authMethod: m.authMethod || (m.verifiedViaTelegram ? 'telegram' : 'phone'),
+    isOnline: isUserOnline(m.uid) || m.isOnline,
   };
 }
 
@@ -635,6 +737,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
     member = {
       uid,
       telegramId: tgUser.id,
+      authMethod: 'telegram',
       username: finalHandle,
       usernameLower: finalHandle.toLowerCase(),
       displayName: fullName,
@@ -658,7 +761,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
     store.members[uid] = member;
     addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined via Telegram.`);
     broadcast('member:updated', publicMemberView(member));
-    broadcast('admin:member', member, (c) => c.isAdmin);
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
   } else {
     member.isOnline = true;
     member.lastSeenAt = t;
@@ -666,6 +769,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
     if (verifiedViaTelegram) {
       member.verified = true;
       member.verifiedViaTelegram = true;
+      member.authMethod = 'telegram';
       // Keep admin handle synced authentically from Telegram
       if (tgUser.username) {
         const cleanTg = sanitizeUsername(tgUser.username);
@@ -680,7 +784,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
     }
     persistStore();
     broadcast('member:updated', publicMemberView(member));
-    broadcast('admin:member', member, (c) => c.isAdmin);
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
   }
   return member;
 }
@@ -726,10 +830,14 @@ interface AuthedRequest extends Request {
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!isTrustedOriginForCookieAuth(req)) {
+    res.status(403).json({ error: 'Request blocked for security.' });
+    return;
+  }
   const token = extractRequestToken(req);
   const session = verifySession(token);
   if (!session || !store.members[session.uid]) {
-    res.status(401).json({ error: 'Please sign in with Telegram to continue.' });
+    res.status(401).json({ error: 'Please sign in to continue.' });
     return;
   }
   req.session = session;
@@ -915,6 +1023,182 @@ async function startServer() {
     });
   });
 
+  // 1c. Phone number + password registration (for users without Telegram)
+  app.post('/api/auth/phone/register', (req: Request, res: Response) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayNameRaw = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+    const usernameRaw = typeof req.body?.username === 'string' ? req.body.username : '';
+    const confirmedAdult = req.body?.confirmedAdult === true;
+
+    const phoneNormalized = normalizePhoneNumber(rawPhone);
+    if (!phoneNormalized) {
+      res.status(400).json({ error: 'Enter a valid phone number (e.g., 08012345678 or +2348012345678).' });
+      return;
+    }
+
+    if (!checkAuthRateLimit(`reg:${ip}:${phoneNormalized}`, 12, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    const displayName = displayNameRaw.trim().slice(0, 60);
+    if (displayName.length < 2) {
+      res.status(400).json({ error: 'Enter your name (at least 2 characters).' });
+      return;
+    }
+
+    if (password.trim().length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    if (!confirmedAdult) {
+      res.status(400).json({ error: 'Confirm you are 18 or older to join.' });
+      return;
+    }
+
+    const existing = Object.values(store.members).find((m) => m.phoneNormalized === phoneNormalized);
+    if (existing) {
+      res.status(409).json({ error: 'That phone number is already registered. Please sign in instead.' });
+      return;
+    }
+
+    let finalHandle = '';
+    if (usernameRaw.trim()) {
+      const cleaned = sanitizeUsername(usernameRaw);
+      if (!USERNAME_RE.test(cleaned)) {
+        res.status(400).json({ error: 'Username must be 3 to 24 letters, numbers, or underscores.' });
+        return;
+      }
+      if (cleaned.toLowerCase() === ADMIN_USERNAME) {
+        res.status(403).json({ error: 'That username is reserved.' });
+        return;
+      }
+      const handleTaken = Object.values(store.members).some((m) => m.usernameLower === cleaned.toLowerCase());
+      if (handleTaken) {
+        res.status(409).json({ error: `@${cleaned} is already taken.` });
+        return;
+      }
+      finalHandle = cleaned;
+    } else {
+      const base = sanitizeUsername(displayName.split(/\s+/)[0] || 'member') || 'member';
+      const suffix = phoneNormalized.slice(-4);
+      let candidate = `${base.slice(0, 16)}_${suffix}`;
+      if (candidate.toLowerCase() === ADMIN_USERNAME || Object.values(store.members).some((m) => m.usernameLower === candidate.toLowerCase())) {
+        candidate = `${base.slice(0, 12)}_${crypto.randomBytes(2).toString('hex')}`;
+      }
+      finalHandle = candidate.length >= 3 ? candidate : `user_${crypto.randomBytes(3).toString('hex')}`;
+    }
+
+    const t = nowMs();
+    const uid = `ph_${crypto.randomBytes(8).toString('hex')}`;
+    const { hash, salt } = hashPassword(password);
+
+    const member: MemberRecord = {
+      uid,
+      telegramId: 0,
+      authMethod: 'phone',
+      phoneNormalized,
+      phoneMasked: maskPhoneNumber(phoneNormalized),
+      passwordHash: hash,
+      passwordSalt: salt,
+      username: finalHandle,
+      usernameLower: finalHandle.toLowerCase(),
+      displayName,
+      age: 18,
+      bio: '',
+      vibe: '',
+      avatarUrl: '',
+      city: '',
+      interests: [],
+      verified: false,
+      verifiedVia: 'Phone',
+      verifiedViaTelegram: false,
+      isOnline: true,
+      shareLocation: false,
+      notificationsEnabled: true,
+      notificationSound: true,
+      lastSeenAt: t,
+      createdAt: t,
+      updatedAt: t,
+    };
+
+    store.members[uid] = member;
+    persistStore();
+    addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined with phone number.`);
+    broadcast('member:updated', publicMemberView(member));
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
+
+    const token = signSession({
+      uid: member.uid,
+      usernameLower: member.usernameLower,
+      isAdmin: false,
+      verifiedViaTelegram: false,
+      iat: t,
+    });
+    setSessionCookie(req, res, token);
+    res.status(201).json({
+      token,
+      member: selfMemberView(member),
+      isAdmin: false,
+      verifiedViaTelegram: false,
+    });
+  });
+
+  // 1d. Phone number + password login
+  app.post('/api/auth/phone/login', (req: Request, res: Response) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    const phoneNormalized = normalizePhoneNumber(rawPhone);
+    if (!phoneNormalized || !password) {
+      res.status(400).json({ error: 'Enter both your phone number and password.' });
+      return;
+    }
+
+    if (!checkAuthRateLimit(`login:${ip}:${phoneNormalized}`, 15, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    const member = Object.values(store.members).find((m) => m.phoneNormalized === phoneNormalized);
+    if (
+      !member ||
+      !member.passwordHash ||
+      !member.passwordSalt ||
+      !verifyPassword(password, member.passwordSalt, member.passwordHash)
+    ) {
+      res.status(401).json({ error: 'Incorrect phone number or password.' });
+      return;
+    }
+
+    const t = nowMs();
+    member.isOnline = true;
+    member.lastSeenAt = t;
+    member.updatedAt = t;
+    persistStore();
+    broadcast('member:updated', publicMemberView(member));
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
+
+    const token = signSession({
+      uid: member.uid,
+      usernameLower: member.usernameLower,
+      isAdmin: false,
+      verifiedViaTelegram: false,
+      iat: t,
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      member: selfMemberView(member),
+      isAdmin: false,
+      verifiedViaTelegram: false,
+    });
+  });
+
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const token = extractRequestToken(req);
     const session = verifySession(token);
@@ -967,7 +1251,7 @@ async function startServer() {
       store.members[uid].isOnline = true;
       store.members[uid].lastSeenAt = t;
       broadcast('presence:updated', { uid, isOnline: true, lastSeenAt: t });
-      broadcast('admin:member', store.members[uid], (c) => c.isAdmin);
+      broadcast('admin:member', sanitizeAdminMemberView(store.members[uid]), (c) => c.isAdmin);
     }
     markPendingMessagesDeliveredFor(uid);
 
@@ -996,7 +1280,7 @@ async function startServer() {
               store.members[uid].lastSeenAt = t;
               persistStore();
               broadcast('presence:updated', { uid, isOnline: false, lastSeenAt: t });
-              broadcast('admin:member', store.members[uid], (c) => c.isAdmin);
+              broadcast('admin:member', sanitizeAdminMemberView(store.members[uid]), (c) => c.isAdmin);
             }
           }, 4000);
           offlineTimers.set(uid, timer);
@@ -1096,7 +1380,7 @@ async function startServer() {
     persistStore();
     addAdminLog(member, 'profile_update', `@${member.username} updated their profile (age ${member.age}).`);
     broadcast('member:updated', publicMemberView(member));
-    broadcast('admin:member', member, (c) => c.isAdmin);
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
     res.json({ member: selfMemberView(member) });
   });
 
@@ -1121,7 +1405,7 @@ async function startServer() {
     member.updatedAt = nowMs();
     persistStore();
     broadcast('member:updated', publicMemberView(member));
-    broadcast('admin:member', member, (c) => c.isAdmin);
+    broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
     res.json({ member: selfMemberView(member) });
   });
 
@@ -1397,10 +1681,7 @@ async function startServer() {
   // 9. Private t.me/simeonfitness Admin Monitor (strictly enforced server-side)
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req: AuthedRequest, res: Response) => {
     const members = Object.values(store.members)
-      .map((m) => ({
-        ...m,
-        isOnline: isUserOnline(m.uid) || m.isOnline,
-      }))
+      .map((m) => sanitizeAdminMemberView(m))
       .sort((a, b) => b.createdAt - a.createdAt);
     res.json({
       members,

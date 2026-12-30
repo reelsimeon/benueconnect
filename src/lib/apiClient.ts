@@ -109,6 +109,52 @@ export async function authenticateTelegramWidget(payload: Record<string, unknown
   return res;
 }
 
+export async function registerWithPhone(params: {
+  displayName: string;
+  phone: string;
+  password: string;
+  confirmedAdult: boolean;
+}): Promise<{
+  token: string;
+  member: MemberProfile;
+  isAdmin: boolean;
+  verifiedViaTelegram: boolean;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    member: MemberProfile;
+    isAdmin: boolean;
+    verifiedViaTelegram: boolean;
+  }>('/api/auth/phone/register', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  setSessionToken(res.token);
+  return res;
+}
+
+export async function loginWithPhone(params: {
+  phone: string;
+  password: string;
+}): Promise<{
+  token: string;
+  member: MemberProfile;
+  isAdmin: boolean;
+  verifiedViaTelegram: boolean;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    member: MemberProfile;
+    isAdmin: boolean;
+    verifiedViaTelegram: boolean;
+  }>('/api/auth/phone/login', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  setSessionToken(res.token);
+  return res;
+}
+
 export async function logoutApi(): Promise<void> {
   await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
   setSessionToken(null);
