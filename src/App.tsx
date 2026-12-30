@@ -629,42 +629,14 @@ function AppShell() {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
         {activeTab !== 'discover' && (
-          <header className="lg:hidden sticky top-0 z-30 h-16 px-4 flex items-center justify-between glass-nav border-b">
+          <header className="lg:hidden sticky top-0 z-30 h-18 px-4 flex items-center justify-center glass-nav border-b border-white/10 bg-gradient-to-r from-[#120E1D] via-[#1B1429] to-[#120E1D]">
             <button
               type="button"
               onClick={() => setActiveTab('explore')}
-              className="cursor-pointer"
+              className="cursor-pointer py-1"
             >
-              <BrandLogo size="sm" animated />
+              <BrandLogo size="md" animated={false} />
             </button>
-
-            <div className="flex items-center gap-2">
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admin')}
-                  aria-label="Admin Monitor"
-                  className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center cursor-pointer ${
-                    activeTab === 'admin' ? 'btn-coral text-white' : 'glass-pill text-[#C084FC]'
-                  }`}
-                >
-                  <Shield className="w-4 h-4" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleOpenAlerts()}
-                aria-label="Open alerts"
-                className="relative min-h-[38px] min-w-[38px] rounded-xl glass-pill flex items-center justify-center text-purple-100 cursor-pointer"
-              >
-                <Bell className="w-4 h-4" />
-                {unreadAlertCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E04862] text-[10px] font-bold text-white flex items-center justify-center">
-                    {unreadAlertCount}
-                  </span>
-                )}
-              </button>
-            </div>
           </header>
         )}
 

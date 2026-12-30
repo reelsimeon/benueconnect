@@ -455,7 +455,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Composer with Photo Attachment Preview */}
             <form
               onSubmit={handleSend}
-              className="p-3 sm:px-6 sm:py-4 glass-nav border-t shrink-0 space-y-2.5"
+              className="p-3 sm:px-6 sm:py-4 glass-nav border-t border-white/10 bg-[#120E1D]/95 pb-20 lg:pb-4 shrink-0 space-y-2.5"
             >
               {uploadError && (
                 <p className="text-xs text-rose-200 bg-rose-500/15 border border-rose-400/35 rounded-xl px-3 py-2">
@@ -464,7 +464,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
 
               {pendingPhotoDataUrl && (
-                <div className="flex items-center gap-3 glass-card-subtle rounded-2xl p-2">
+                <div className="flex items-center gap-3 glass-card-subtle rounded-2xl p-2 bg-[#1E192D]">
                   <img
                     src={pendingPhotoDataUrl}
                     alt="Selected preview"
@@ -484,7 +484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 rounded-2xl bg-[#1E192D] border border-white/15 p-1.5 shadow-xl">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -496,26 +496,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="Share a photo"
-                  className="min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-white/15 text-[#FF9B85] flex items-center justify-center cursor-pointer shrink-0"
+                  className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-[#FF9B85] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                  title="Attach photo"
                 >
                   <ImageIcon className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDraftChange(draft + ' ❤️')}
+                  aria-label="Insert emoji"
+                  className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-[#C084FC] flex items-center justify-center cursor-pointer shrink-0 transition-colors text-base"
+                  title="Insert heart emoji"
+                >
+                  ❤️
                 </button>
                 <input
                   type="text"
                   maxLength={2000}
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value)}
-                  placeholder={`Message @${livePeer.username}...`}
-                  className="flex-1 min-h-[44px] rounded-xl bg-white/8 border border-white/12 px-4 text-sm text-white placeholder:text-purple-200/45 focus:outline-none focus:ring-2 focus:ring-[#C084FC]/70"
+                  placeholder="Write a message…"
+                  className="flex-1 min-h-[42px] rounded-xl bg-transparent px-3 text-sm text-white placeholder:text-purple-200/40 focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={(!draft.trim() && !pendingPhotoDataUrl) || sending}
                   aria-label="Send message"
-                  className="min-h-[44px] min-w-[44px] px-4 rounded-xl btn-coral disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                  className="min-h-[40px] px-5 rounded-xl btn-coral disabled:opacity-40 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-lg shadow-[#E04862]/30 transition-all"
                 >
                   <Send className="w-4 h-4" />
-                  <span className="hidden sm:inline text-sm">Send</span>
+                  <span className="hidden sm:inline text-xs">Send</span>
                 </button>
               </div>
             </form>
