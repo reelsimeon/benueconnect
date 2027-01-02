@@ -1,6 +1,8 @@
 export const APP_CONFIG = {
   name: 'Benue Connect',
   shortName: 'BenueConnect',
+  publicDomain: 'benueconnect.online',
+  publicUrl: 'https://benueconnect.online',
   tagline: 'Connect with real young adults across Benue right now.',
   adminUsername: 'simeonfitness',
   adminTelegramUrl: 'https://t.me/simeonfitness',
@@ -52,7 +54,10 @@ export const APP_CONFIG = {
 } as const;
 
 export function getInviteUrl(username?: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : APP_CONFIG.publicUrl;
   return username ? `${origin}/?invite=${encodeURIComponent(username)}` : origin;
 }
 

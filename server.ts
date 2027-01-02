@@ -4,6 +4,8 @@ import path from 'path';
 import zlib from 'zlib';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
+import { getOrCreateUser, syncAdminLogToSql, syncMemberRecordToSql } from './src/db/users.ts';
 
 dotenv.config();
 
@@ -421,6 +423,7 @@ function addAdminLog(actor: MemberRecord, eventType: string, summary: string): v
   store.adminLogs.unshift(log);
   if (store.adminLogs.length > 300) store.adminLogs = store.adminLogs.slice(0, 300);
   persistStore();
+  void syncAdminLogToSql(log);
   broadcast('admin:log', log, (c) => c.isAdmin);
 }
 
@@ -592,6 +595,24 @@ function checkAuthRateLimit(key: string, maxAttempts = 15, windowMs = 10 * 60 * 
   return true;
 }
 
+function getTrustedCustomOrigins(): Set<string> {
+  const hosts = new Set<string>(['benueconnect.online', 'www.benueconnect.online']);
+  const configured = (process.env.APP_URL || '').trim();
+  if (configured && configured !== 'MY_APP_URL') {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === 'https:' && url.host) {
+        hosts.add(url.host.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+  return hosts;
+}
+
+const TRUSTED_CUSTOM_HOSTS = getTrustedCustomOrigins();
+
 function isTrustedOriginForCookieAuth(req: Request): boolean {
   // Non-mutating requests or requests explicitly carrying Bearer header are safe
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) return true;
@@ -605,7 +626,11 @@ function isTrustedOriginForCookieAuth(req: Request): boolean {
   if (!host) return false;
   try {
     const parsed = new URL(origin);
-    return parsed.host.toLowerCase() === host;
+    const originHost = parsed.host.toLowerCase();
+    if (originHost === host) return true;
+    // Allow requests from the canonical custom domain over HTTPS when routed via a proxy
+    if (parsed.protocol === 'https:' && TRUSTED_CUSTOM_HOSTS.has(originHost)) return true;
+    return false;
   } catch {
     return false;
   }
@@ -808,6 +833,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
       updatedAt: t,
     };
     store.members[uid] = member;
+    void syncMemberRecordToSql(member);
     addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined via Telegram.`);
     broadcast('member:updated', publicMemberView(member));
     broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
@@ -832,6 +858,7 @@ function upsertTelegramMember(tgUser: TelegramUser, verifiedViaTelegram: boolean
       member.avatarUrl = realPhoto;
     }
     persistStore();
+    void syncMemberRecordToSql(member);
     broadcast('member:updated', publicMemberView(member));
     broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
   }
@@ -912,9 +939,34 @@ async function startServer() {
   app.disable('x-powered-by');
 
   // Global lightweight security & performance headers
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const isHttps = req.secure || proto === 'https';
+    const isCustomDomain =
+      reqHost === 'benueconnect.online' || reqHost === 'www.benueconnect.online';
+
+    if (isCustomDomain && isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    if (
+      isCustomDomain &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !req.path.startsWith('/api/') &&
+      (reqHost === 'www.benueconnect.online' || proto === 'http')
+    ) {
+      res.redirect(301, `https://benueconnect.online${req.originalUrl}`);
+      return;
+    }
     next();
   });
 
@@ -955,6 +1007,20 @@ async function startServer() {
       members: members.length,
       onlineNow: members.filter((m) => isUserOnline(m.uid) || m.isOnline).length,
     });
+  });
+
+  // Firebase-authenticated Cloud SQL user sync route
+  app.get('/api/sql/me', requireFirebaseAuth, async (req: FirebaseAuthRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const user = await getOrCreateUser(uid, email);
+      res.json({ user });
+    } catch (error: unknown) {
+      console.error('Failed to sync Firebase user:', error);
+      const message = error instanceof Error ? error.message : 'Unable to load account.';
+      res.status(500).json({ error: message });
+    }
   });
 
   // Higher limit strictly for validated photo upload route (non-blocking async write)
@@ -1227,6 +1293,7 @@ async function startServer() {
 
     store.members[uid] = member;
     persistStore();
+    void syncMemberRecordToSql(member);
     addAdminLog(member, 'signup', `${member.displayName} (@${member.username}) joined with phone number.`);
     broadcast('member:updated', publicMemberView(member));
     broadcast('admin:member', sanitizeAdminMemberView(member), (c) => c.isAdmin);
